@@ -92,6 +92,7 @@ object TestTags {
         const val LIMIT_TIMED = "modeEditor:limitDialog:timed"
         const val LIMIT_HOURS = "modeEditor:limitDialog:hours"
         const val LIMIT_MINUTES = "modeEditor:limitDialog:minutes"
+        const val LIMIT_DAILY_MAX = "modeEditor:limitDialog:dailyMax"
         /** Register a brand-new tag without leaving the editor. */
         const val REGISTER_TAG = "modeEditor:registerTag"
 

@@ -90,7 +90,21 @@ object ConfigManager {
                 k to if (v.jsonPrimitive.content == "null") null else v.jsonPrimitive.longOrNull
             } ?: emptyMap()
 
-            Mode(id, name, blockedApps, blockMode, nfcTagId = null, nfcTagIds = nfcTagIds, tagUnlockLimits = tagUnlockLimits)
+            // tagDailyUnlockLimits: missing = empty map (unlimited per day)
+            val tagDailyUnlockLimits = obj["tagDailyUnlockLimits"]?.jsonObject?.entries?.associate { (k, v) ->
+                k to if (v.jsonPrimitive.content == "null") null else v.jsonPrimitive.intOrNull
+            } ?: emptyMap()
+
+            Mode(
+                id,
+                name,
+                blockedApps,
+                blockMode,
+                nfcTagId = null,
+                nfcTagIds = nfcTagIds,
+                tagUnlockLimits = tagUnlockLimits,
+                tagDailyUnlockLimits = tagDailyUnlockLimits
+            )
         }
 
         val schedules = schedulesArray.map { el ->
@@ -174,6 +188,14 @@ object ConfigManager {
                     sb.appendLine("      {}")
                 } else {
                     for ((tid, limit) in mode.tagUnlockLimits) {
+                        sb.appendLine("      \"${escapeYaml(tid)}\": ${limit ?: "null"}")
+                    }
+                }
+                sb.appendLine("    tagDailyUnlockLimits:")
+                if (mode.tagDailyUnlockLimits.isEmpty()) {
+                    sb.appendLine("      {}")
+                } else {
+                    for ((tid, limit) in mode.tagDailyUnlockLimits) {
                         sb.appendLine("      \"${escapeYaml(tid)}\": ${limit ?: "null"}")
                     }
                 }
@@ -297,6 +319,7 @@ object ConfigManager {
                     var id = ""; var name = ""; var blockMode = BlockMode.BLOCK_SELECTED
                     var nfcTagIds = listOf<String>(); var blockedApps = listOf<String>()
                     var tagUnlockLimits = mapOf<String, Long?>()
+                    var tagDailyUnlockLimits = mapOf<String, Int?>()
                     id = parseQuotedString(trimmed.removePrefix("- id:"))
                     advance()
                     while (currentLine() != null) {
@@ -349,6 +372,31 @@ object ConfigManager {
                                 }
                                 tagUnlockLimits = limits
                             }
+                            mt.startsWith("tagDailyUnlockLimits:") -> {
+                                advance()
+                                val limits = mutableMapOf<String, Int?>()
+                                if (currentLine()?.trim() == "{}") {
+                                    advance()
+                                } else {
+                                    while (currentLine() != null) {
+                                        val ll = currentLine()!!
+                                        if (ll.isBlank()) { advance(); continue }
+                                        if (indent(ll) < 6) break
+                                        val lt = ll.trim()
+                                        val colonIdx = lt.indexOf(":")
+                                        if (colonIdx != -1) {
+                                            val tid = parseQuotedString(lt.substring(0, colonIdx).trim())
+                                            val valStr = lt.substring(colonIdx + 1).trim()
+                                            val limit = if (valStr == "null") null else valStr.toIntOrNull()
+                                            limits[tid] = limit
+                                            advance()
+                                        } else {
+                                            break
+                                        }
+                                    }
+                                }
+                                tagDailyUnlockLimits = limits
+                            }
                             mt.startsWith("blockedApps:") -> {
                                 advance()
                                 blockedApps = parseStringList(6)
@@ -356,7 +404,17 @@ object ConfigManager {
                             else -> advance()
                         }
                     }
-                    modes.add(Mode(id, name, blockedApps, blockMode, nfcTagIds = nfcTagIds, tagUnlockLimits = tagUnlockLimits))
+                    modes.add(
+                        Mode(
+                            id,
+                            name,
+                            blockedApps,
+                            blockMode,
+                            nfcTagIds = nfcTagIds,
+                            tagUnlockLimits = tagUnlockLimits,
+                            tagDailyUnlockLimits = tagDailyUnlockLimits
+                        )
+                    )
                 } else {
                     advance()
                 }

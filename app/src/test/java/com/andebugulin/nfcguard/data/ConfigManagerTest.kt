@@ -58,6 +58,31 @@ class ConfigManagerTest {
         assertEquals(listOf("t1"), out.modes.single { it.id == "m1" }.nfcTagIds)
     }
 
+    @Test fun `json and yaml preserve per-tag daily unlock limits`() {
+        val state = AppState(
+            modes = listOf(
+                mode(
+                    id = "m1",
+                    name = "Focus",
+                    apps = listOf("com.a"),
+                    tagIds = listOf("t1"),
+                    limits = mapOf("t1" to 60L)
+                ).copy(tagDailyUnlockLimits = mapOf("t1" to 2, "ANY" to null))
+            ),
+            nfcTags = listOf(tag(id = "t1", name = "Desk"))
+        )
+
+        val jsonOut = ConfigManager.importFromJson(ConfigManager.exportToJson(state))
+        val jsonMode = jsonOut.modes.single()
+        assertEquals(2, jsonMode.tagDailyUnlockLimits["t1"])
+        assertTrue(jsonMode.tagDailyUnlockLimits.containsKey("ANY"))
+
+        val yamlOut = ConfigManager.importFromYaml(ConfigManager.exportToYaml(state))
+        val yamlMode = yamlOut.modes.single()
+        assertEquals(2, yamlMode.tagDailyUnlockLimits["t1"])
+        assertTrue(yamlMode.tagDailyUnlockLimits.containsKey("ANY"))
+    }
+
     @Test fun `json export never contains runtime state`() {
         val raw = ConfigManager.exportToJson(fullState())
         assertFalse("activeModes leaked into the export", raw.contains("activeModes"))

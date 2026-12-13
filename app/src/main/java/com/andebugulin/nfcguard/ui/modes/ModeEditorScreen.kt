@@ -67,7 +67,7 @@ fun ModeEditorScreen(
     availableNfcTags: List<NfcTag>,
     allModes: List<Mode> = emptyList(),  // FIX #8: Pass all modes for NFC usage count
     onBack: () -> Unit,
-    onSave: (List<String>, BlockMode, List<String>, Map<String, Long?>) -> Unit,
+    onSave: (List<String>, BlockMode, List<String>, Map<String, Long?>, Map<String, Int?>) -> Unit,
     scannedNfcTagId: MutableState<String?>? = null,
     nfcRegistrationMode: MutableState<Boolean>? = null,
     onRegisterTag: (String, String) -> Boolean = { _, _ -> false }
@@ -77,6 +77,7 @@ fun ModeEditorScreen(
     var blockMode by remember { mutableStateOf(mode.blockMode) }
     var selectedNfcTagIds by remember { mutableStateOf(mode.nfcTagIds.toSet()) }
     var tagUnlockLimits by remember { mutableStateOf(mode.tagUnlockLimits) }
+    var tagDailyUnlockLimits by remember { mutableStateOf(mode.tagDailyUnlockLimits) }
     var installedApps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
     var searchQuery by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(true) }
@@ -163,7 +164,7 @@ fun ModeEditorScreen(
                         if (!hasPermanentUnlockWay) {
                             showPermanentUnlockWarning = true
                         } else {
-                            onSave(selectedApps.toList(), blockMode, selectedNfcTagIds.toList(), tagUnlockLimits)
+                            onSave(selectedApps.toList(), blockMode, selectedNfcTagIds.toList(), tagUnlockLimits, tagDailyUnlockLimits)
                         }
                     },
                     enabled = selectedApps.isNotEmpty(),
@@ -292,6 +293,7 @@ fun ModeEditorScreen(
                             tagId = "ANY",
                             isSelected = isAnySelected,
                             limitMinutes = tagUnlockLimits["ANY"],
+                            dailyLimit = tagDailyUnlockLimits["ANY"],
                             onToggle = {
                                 selectedNfcTagIds = if (isAnySelected) {
                                     selectedNfcTagIds - "ANY"
@@ -311,6 +313,7 @@ fun ModeEditorScreen(
                                 name = tag.name.uppercase(),
                                 isSelected = isSelected,
                                 limitMinutes = tagUnlockLimits[tag.id],
+                                dailyLimit = tagDailyUnlockLimits[tag.id],
                                 tagId = tag.id,
                                 usageCount = usageCount,
                                 onToggle = {
@@ -481,9 +484,15 @@ fun ModeEditorScreen(
     tagToConfigureLimit?.let { tagId ->
         TagLimitConfigDialog(
             currentLimit = tagUnlockLimits[tagId],
+            currentDailyLimit = tagDailyUnlockLimits[tagId],
             onDismiss = { tagToConfigureLimit = null },
-            onConfirm = { limit ->
+            onConfirm = { limit, dailyLimit ->
                 tagUnlockLimits = tagUnlockLimits + (tagId to limit)
+                tagDailyUnlockLimits = if (dailyLimit != null && dailyLimit > 0) {
+                    tagDailyUnlockLimits + (tagId to dailyLimit)
+                } else {
+                    tagDailyUnlockLimits - tagId
+                }
                 tagToConfigureLimit = null
             }
         )
@@ -539,7 +548,7 @@ fun ModeEditorScreen(
                     modifier = Modifier.testTag(TestTags.ModeEditor.NO_PERMANENT_SAVE_ANYWAY),
                     onClick = {
                         showPermanentUnlockWarning = false
-                        onSave(selectedApps.toList(), blockMode, selectedNfcTagIds.toList(), tagUnlockLimits)
+                        onSave(selectedApps.toList(), blockMode, selectedNfcTagIds.toList(), tagUnlockLimits, tagDailyUnlockLimits)
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = GuardianTheme.Warning,
@@ -564,6 +573,7 @@ fun TagLimitItem(
     name: String,
     isSelected: Boolean,
     limitMinutes: Long?,
+    dailyLimit: Int? = null,
     tagId: String,
     usageCount: Int = 0,
     onToggle: () -> Unit,
@@ -635,8 +645,18 @@ fun TagLimitItem(
                             modifier = Modifier.size(14.dp),
                             tint = Color.White
                         )
+                        val durationLabel = if (limitMinutes == null) {
+                            stringResource(R.string.modes_permanent)
+                        } else {
+                            formatDuration(limitMinutes)
+                        }
+                        val chipLabel = if (dailyLimit != null && dailyLimit > 0) {
+                            stringResource(R.string.modes_daily_limit_chip, durationLabel, dailyLimit)
+                        } else {
+                            durationLabel
+                        }
                         Text(
-                            if (limitMinutes == null) stringResource(R.string.modes_permanent) else formatDuration(limitMinutes),
+                            chipLabel,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
@@ -652,24 +672,30 @@ fun TagLimitItem(
 @Composable
 fun TagLimitConfigDialog(
     currentLimit: Long?,
+    currentDailyLimit: Int? = null,
     onDismiss: () -> Unit,
-    onConfirm: (Long?) -> Unit
+    onConfirm: (Long?, Int?) -> Unit
 ) {
     var selectedOption by remember { mutableIntStateOf(if (currentLimit == null) 0 else 1) } // 0 = permanent, 1 = timed
     var timedHours by remember { mutableStateOf(currentLimit?.let { (it / 60).toString() } ?: "0") }
     var timedMinutes by remember { mutableStateOf(currentLimit?.let { (it % 60).toString() } ?: "15") }
+    var dailyLimitText by remember { mutableStateOf(currentDailyLimit?.takeIf { it > 0 }?.toString() ?: "") }
 
     val totalMinutes = run {
         val h = timedHours.toLongOrNull() ?: 0L
         val m = timedMinutes.toLongOrNull() ?: 0L
         h * 60 + m
     }
+    val parsedDailyLimit = dailyLimitText.toIntOrNull()?.takeIf { it > 0 }
 
     GuardianDialog(
         title = stringResource(R.string.modes_max_unlock),
         detail = stringResource(R.string.modes_caps_how_long_a_tap),
         confirmLabel = stringResource(R.string.home_apply),
-        onConfirm = { onConfirm(if (selectedOption == 0) null else totalMinutes) },
+        onConfirm = {
+            if (selectedOption == 0) onConfirm(null, null)
+            else onConfirm(totalMinutes, parsedDailyLimit)
+        },
         confirmEnabled = selectedOption == 0 || totalMinutes > 0,
         confirmModifier = Modifier.testTag(TestTags.ModeEditor.LIMIT_APPLY),
         dismissLabel = stringResource(R.string.home_cancel),
@@ -708,23 +734,35 @@ fun TagLimitConfigDialog(
                         modifier = Modifier.weight(1f).testTag(TestTags.ModeEditor.LIMIT_MINUTES)
                     )
                 }
+                Spacer(Modifier.height(8.dp))
+                LimitField(
+                    value = dailyLimitText,
+                    onValueChange = { dailyLimitText = it.filter { c -> c.isDigit() }.take(2) },
+                    label = stringResource(R.string.modes_daily_unlock_limit),
+                    placeholder = stringResource(R.string.modes_daily_limit_unlimited),
+                    modifier = Modifier.fillMaxWidth().testTag(TestTags.ModeEditor.LIMIT_DAILY_MAX)
+                )
             }
         }
     }
 }
 
-/** An hours/minutes field, drawn for the light surface of a selected option. */
+/** An hours/minutes/count field, drawn for the light surface of a selected option. */
 @Composable
 private fun LimitField(
     value: String,
     onValueChange: (String) -> Unit,
     label: String,
+    placeholder: String? = null,
     modifier: Modifier = Modifier
 ) {
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         label = { FitText(label, style = GuardianType.Meta, maxLines = 1) },
+        placeholder = placeholder?.let {
+            { Text(it, fontSize = 11.sp, color = GuardianTheme.OnLightSurfaceSecondaryText, letterSpacing = 1.sp) }
+        },
         modifier = modifier,
         singleLine = true,
         colors = OutlinedTextFieldDefaults.colors(

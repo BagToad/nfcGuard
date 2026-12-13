@@ -9,22 +9,44 @@ package com.andebugulin.nfcguard
  */
 object NfcUnlockLogic {
 
+    fun dailyUsageKey(modeId: String, limitKey: String): String = "$modeId:$limitKey"
+
+    /** How many times [mode] has been unlocked via [tagId] on [currentDayKey]. */
+    fun getDailyUnlocksUsed(
+        state: AppState,
+        mode: Mode,
+        tagId: String,
+        currentDayKey: String
+    ): Int {
+        if (currentDayKey.isEmpty()) return 0
+        val key = dailyUsageKey(mode.id, mode.resolveDailyLimitKey(tagId))
+        val usage = state.tagDailyUnlockUsage[key] ?: return 0
+        return if (usage.dayKey == currentDayKey) usage.count else 0
+    }
+
+    sealed class UnlockScanResult {
+        data class Ready(val pending: PendingUnlock) : UnlockScanResult()
+        data class DailyLimitReached(val modeIds: Set<String>) : UnlockScanResult()
+        object NoMatch : UnlockScanResult()
+    }
+
     /**
-     * Decide which active modes a scanned tag can unlock and which active
-     * schedules should be marked deactivated.
-     *
-     * Returns null if no active mode matches — caller should leave any
-     * existing pending unlock untouched (matches legacy behavior).
+     * Evaluate an NFC tag scan against active modes, accounting for per-tag
+     * daily unlock limits.
      */
-    fun computePendingUnlock(
+    fun evaluateUnlockScan(
         state: AppState,
         tagId: String,
         currentDayOfWeek: Int,
-        currentMinuteOfDay: Int
-    ): PendingUnlock? {
+        currentMinuteOfDay: Int,
+        currentDayKey: String = ""
+    ): UnlockScanResult {
         val modesToDeactivate = mutableSetOf<String>()
+        val exhaustedModes = mutableSetOf<String>()
         val schedulesToDeactivate = mutableSetOf<String>()
         val perModeLimits = mutableMapOf<String, Long?>()
+        val perModeDailyLimits = mutableMapOf<String, Int?>()
+        val perModeDailyRemaining = mutableMapOf<String, Int?>()
 
         var aggregateLimit: Long? = null
         var limitInitialized = false
@@ -36,6 +58,22 @@ object NfcUnlockLogic {
             if (tagIds.isNotEmpty()) {
                 val tagMatches = tagIds.contains(tagId) || tagIds.contains("ANY")
                 if (!tagMatches) return@forEach
+
+                val dailyLimit = mode.getDailyLimitForTag(tagId)
+                if (dailyLimit != null && dailyLimit > 0 && currentDayKey.isNotEmpty()) {
+                    val used = getDailyUnlocksUsed(state, mode, tagId, currentDayKey)
+                    val remaining = (dailyLimit - used).coerceAtLeast(0)
+                    if (remaining <= 0) {
+                        exhaustedModes.add(modeId)
+                        return@forEach
+                    }
+                    perModeDailyLimits[modeId] = dailyLimit
+                    perModeDailyRemaining[modeId] = remaining
+                } else {
+                    perModeDailyLimits[modeId] = null
+                    perModeDailyRemaining[modeId] = null
+                }
+
                 modesToDeactivate.add(modeId)
                 val modeLimit = mode.getLimitForTag(tagId)
                 perModeLimits[modeId] = modeLimit
@@ -49,6 +87,8 @@ object NfcUnlockLogic {
                 // No tags linked: any tag unlocks (legacy behavior), no limit
                 modesToDeactivate.add(modeId)
                 perModeLimits[modeId] = null
+                perModeDailyLimits[modeId] = null
+                perModeDailyRemaining[modeId] = null
             }
 
             // Mark active schedules linked to this mode that have already started today
@@ -61,15 +101,47 @@ object NfcUnlockLogic {
             }
         }
 
-        if (modesToDeactivate.isEmpty()) return null
+        if (modesToDeactivate.isEmpty()) {
+            return if (exhaustedModes.isNotEmpty()) {
+                UnlockScanResult.DailyLimitReached(exhaustedModes)
+            } else {
+                UnlockScanResult.NoMatch
+            }
+        }
 
-        return PendingUnlock(
-            modeIds = modesToDeactivate,
-            schedulesToDeactivate = schedulesToDeactivate,
-            tagId = tagId,
-            maxLimitMinutes = aggregateLimit,
-            modeLimits = perModeLimits
+        return UnlockScanResult.Ready(
+            PendingUnlock(
+                modeIds = modesToDeactivate,
+                schedulesToDeactivate = schedulesToDeactivate,
+                tagId = tagId,
+                maxLimitMinutes = aggregateLimit,
+                modeLimits = perModeLimits,
+                modeDailyLimits = perModeDailyLimits,
+                modeDailyRemaining = perModeDailyRemaining,
+                exhaustedModeIds = exhaustedModes
+            )
         )
+    }
+
+    /**
+     * Decide which active modes a scanned tag can unlock and which active
+     * schedules should be marked deactivated.
+     *
+     * Returns null if no active mode matches (or all matching modes hit their
+     * daily unlock limit) — caller should leave any existing pending unlock
+     * untouched (matches legacy behavior).
+     */
+    fun computePendingUnlock(
+        state: AppState,
+        tagId: String,
+        currentDayOfWeek: Int,
+        currentMinuteOfDay: Int,
+        currentDayKey: String = ""
+    ): PendingUnlock? = when (
+        val res = evaluateUnlockScan(state, tagId, currentDayOfWeek, currentMinuteOfDay, currentDayKey)
+    ) {
+        is UnlockScanResult.Ready -> res.pending
+        else -> null
     }
 
     /**
@@ -99,7 +171,8 @@ object NfcUnlockLogic {
         reactivateAtMillis: Long?,
         now: Long,
         currentDayOfWeek: Int,
-        currentMinuteOfDay: Int
+        currentMinuteOfDay: Int,
+        currentDayKey: String = ""
     ): UnlockResult {
         val modeIdsToUnlock = selectedModeIds ?: pending.modeIds
 
@@ -131,6 +204,23 @@ object NfcUnlockLogic {
             if (remaining > 0) newPausedRemaining[modeId] = remaining
         }
 
+        val newDailyUsage = state.tagDailyUnlockUsage.toMutableMap()
+        val scannedTagId = pending.tagId
+        if (scannedTagId != null && currentDayKey.isNotEmpty()) {
+            // Prune stale day entries while recording today's unlock(s)
+            newDailyUsage.entries.removeAll { it.value.dayKey != currentDayKey }
+            modeIdsToUnlock.forEach { modeId ->
+                val mode = state.modes.find { it.id == modeId } ?: return@forEach
+                val dailyLimit = mode.getDailyLimitForTag(scannedTagId)
+                if (dailyLimit != null && dailyLimit > 0) {
+                    val key = dailyUsageKey(modeId, mode.resolveDailyLimitKey(scannedTagId))
+                    val prev = newDailyUsage[key]
+                    val nextCount = if (prev != null && prev.dayKey == currentDayKey) prev.count + 1 else 1
+                    newDailyUsage[key] = DailyUnlockUsage(dayKey = currentDayKey, count = nextCount)
+                }
+            }
+        }
+
         val newState = state.copy(
             activeModes = state.activeModes - modeIdsToUnlock,
             activeSchedules = state.activeSchedules - schedulesToDeactivate,
@@ -138,10 +228,82 @@ object NfcUnlockLogic {
             manuallyActivatedModes = state.manuallyActivatedModes - modeIdsToUnlock,
             timedModeDeactivations = state.timedModeDeactivations - modeIdsToUnlock,
             timedModeReactivations = newReactivations,
-            pausedModeRemainingMs = newPausedRemaining
+            pausedModeRemainingMs = newPausedRemaining,
+            tagDailyUnlockUsage = newDailyUsage
         )
 
         return UnlockResult(newState, modeIdsToUnlock)
+    }
+
+    data class TapToLockResult(
+        val newState: AppState,
+        val lockedModeIds: Set<String>,
+        val conflictedModeNames: List<String> = emptyList()
+    )
+
+    /**
+     * Activate any inactive mode explicitly linked to [tagId] (including modes
+     * currently paused on a temporary timed unlock). Wildcard "ANY" and empty
+     * tag lists do not trigger tap-to-lock so unrelated tags don't lock modes
+     * unexpectedly.
+     */
+    fun applyTapToLock(
+        state: AppState,
+        tagId: String,
+        now: Long
+    ): TapToLockResult {
+        val candidateModes = state.modes.filter { mode ->
+            !state.activeModes.contains(mode.id) && mode.nfcTagIds.contains(tagId)
+        }
+        if (candidateModes.isEmpty()) {
+            return TapToLockResult(state, emptySet())
+        }
+
+        var workingState = state
+        val locked = mutableSetOf<String>()
+        val conflicts = mutableListOf<String>()
+
+        for (mode in candidateModes) {
+            val currentlyActive = workingState.modes.filter { workingState.activeModes.contains(it.id) }
+            if (currentlyActive.isNotEmpty() && currentlyActive.any { it.blockMode != mode.blockMode }) {
+                conflicts.add(mode.name)
+                continue
+            }
+
+            if (workingState.timedModeReactivations.containsKey(mode.id)) {
+                // Mode was on a timed break — reuse reactivation so paused timers & schedules restore cleanly
+                when (val res = applyReactivation(workingState, mode.id, now)) {
+                    is ReactivationResult.Reactivated -> {
+                        workingState = res.newState
+                        locked.add(mode.id)
+                    }
+                    is ReactivationResult.Conflict -> conflicts.add(res.modeName)
+                    else -> {}
+                }
+            } else {
+                val schedulesToRestore = workingState.schedules
+                    .filter { schedule ->
+                        schedule.linkedModeIds.contains(mode.id) &&
+                            workingState.deactivatedSchedules.contains(schedule.id)
+                    }
+                    .map { it.id }
+                    .toSet()
+
+                workingState = workingState.copy(
+                    activeModes = workingState.activeModes + mode.id,
+                    manuallyActivatedModes = if (schedulesToRestore.isEmpty()) {
+                        workingState.manuallyActivatedModes + mode.id
+                    } else {
+                        workingState.manuallyActivatedModes
+                    },
+                    activeSchedules = workingState.activeSchedules + schedulesToRestore,
+                    deactivatedSchedules = workingState.deactivatedSchedules - schedulesToRestore
+                )
+                locked.add(mode.id)
+            }
+        }
+
+        return TapToLockResult(workingState, locked, conflicts)
     }
 
     sealed class ReactivationResult {
