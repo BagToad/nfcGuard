@@ -33,6 +33,13 @@ data class TimeSlot(
 }
 
 @Serializable
+enum class TagActionMode {
+    UNLOCK_ONLY,
+    LOCK_AND_UNLOCK,
+    LOCK_ONLY
+}
+
+@Serializable
 data class Mode(
     val id: String,
     val name: String,
@@ -44,7 +51,9 @@ data class Mode(
     /** tagId -> max unlock duration in minutes (null = permanent). Key "ANY" matches any tag. */
     val tagUnlockLimits: Map<String, Long?> = emptyMap(),
     /** tagId -> max unlocks per calendar day (null = unlimited). Key "ANY" matches any tag. */
-    val tagDailyUnlockLimits: Map<String, Int?> = emptyMap()
+    val tagDailyUnlockLimits: Map<String, Int?> = emptyMap(),
+    /** tagId -> whether this tag can unlock, lock, or both. Defaults to UNLOCK_ONLY. */
+    val tagActionModes: Map<String, TagActionMode> = emptyMap()
 ) {
     /** Resolved tag list: migrates the legacy single-tag field automatically. */
     val effectiveNfcTagIds: List<String>
@@ -71,6 +80,20 @@ data class Mode(
         if (tagDailyUnlockLimits.containsKey(tagId)) tagId
         else if (tagDailyUnlockLimits.containsKey("ANY")) "ANY"
         else tagId
+
+    /** Returns the action role for a specific tag, defaulting to UNLOCK_ONLY. */
+    fun getActionModeForTag(tagId: String): TagActionMode {
+        if (tagActionModes.containsKey(tagId)) return tagActionModes[tagId]!!
+        if (tagActionModes.containsKey("ANY")) return tagActionModes["ANY"]!!
+        return TagActionMode.UNLOCK_ONLY
+    }
+
+    fun canTagUnlock(tagId: String): Boolean = getActionModeForTag(tagId) != TagActionMode.LOCK_ONLY
+
+    fun canTagLock(tagId: String): Boolean {
+        val action = getActionModeForTag(tagId)
+        return action == TagActionMode.LOCK_ONLY || action == TagActionMode.LOCK_AND_UNLOCK
+    }
 }
 
 @Serializable

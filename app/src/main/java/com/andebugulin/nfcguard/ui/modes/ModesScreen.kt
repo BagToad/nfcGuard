@@ -340,14 +340,14 @@ fun ModesScreen(
                 availableNfcTags = appState.nfcTags,
                 allModes = appState.modes,  // FIX #8: pass all modes for NFC usage indicator
                 onBack = { selectedMode = null },
-                onSave = { apps, blockMode, nfcTagIds, tagUnlockLimits, tagDailyUnlockLimits ->
+                onSave = { apps, blockMode, nfcTagIds, tagUnlockLimits, tagDailyUnlockLimits, tagActionModes ->
                     if (appState.modes.any { it.id == mode.id }) {
                         viewModel.updateMode(
-                            mode.id, mode.name, apps, blockMode, nfcTagIds, tagUnlockLimits, tagDailyUnlockLimits
+                            mode.id, mode.name, apps, blockMode, nfcTagIds, tagUnlockLimits, tagDailyUnlockLimits, tagActionModes
                         )
                     } else {
                         viewModel.addMode(
-                            mode.name, apps, blockMode, nfcTagIds, tagUnlockLimits, tagDailyUnlockLimits
+                            mode.name, apps, blockMode, nfcTagIds, tagUnlockLimits, tagDailyUnlockLimits, tagActionModes
                         )
                     }
                     selectedMode = null

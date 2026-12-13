@@ -6,6 +6,7 @@ import com.andebugulin.nfcguard.DayTime
 import com.andebugulin.nfcguard.Mode
 import com.andebugulin.nfcguard.NfcTag
 import com.andebugulin.nfcguard.Schedule
+import com.andebugulin.nfcguard.TagActionMode
 import com.andebugulin.nfcguard.TimeSlot
 
 import kotlinx.serialization.Serializable
@@ -95,6 +96,12 @@ object ConfigManager {
                 k to if (v.jsonPrimitive.content == "null") null else v.jsonPrimitive.intOrNull
             } ?: emptyMap()
 
+            // tagActionModes: missing = empty map (UNLOCK_ONLY by default)
+            val tagActionModes = obj["tagActionModes"]?.jsonObject?.entries?.mapNotNull { (k, v) ->
+                val parsed = runCatching { TagActionMode.valueOf(v.jsonPrimitive.content) }.getOrNull()
+                if (parsed != null) k to parsed else null
+            }?.toMap() ?: emptyMap()
+
             Mode(
                 id,
                 name,
@@ -103,7 +110,8 @@ object ConfigManager {
                 nfcTagId = null,
                 nfcTagIds = nfcTagIds,
                 tagUnlockLimits = tagUnlockLimits,
-                tagDailyUnlockLimits = tagDailyUnlockLimits
+                tagDailyUnlockLimits = tagDailyUnlockLimits,
+                tagActionModes = tagActionModes
             )
         }
 
@@ -197,6 +205,14 @@ object ConfigManager {
                 } else {
                     for ((tid, limit) in mode.tagDailyUnlockLimits) {
                         sb.appendLine("      \"${escapeYaml(tid)}\": ${limit ?: "null"}")
+                    }
+                }
+                sb.appendLine("    tagActionModes:")
+                if (mode.tagActionModes.isEmpty()) {
+                    sb.appendLine("      {}")
+                } else {
+                    for ((tid, actionMode) in mode.tagActionModes) {
+                        sb.appendLine("      \"${escapeYaml(tid)}\": ${actionMode.name}")
                     }
                 }
                 sb.appendLine("    blockedApps:")
@@ -320,6 +336,7 @@ object ConfigManager {
                     var nfcTagIds = listOf<String>(); var blockedApps = listOf<String>()
                     var tagUnlockLimits = mapOf<String, Long?>()
                     var tagDailyUnlockLimits = mapOf<String, Int?>()
+                    var tagActionModes = mapOf<String, TagActionMode>()
                     id = parseQuotedString(trimmed.removePrefix("- id:"))
                     advance()
                     while (currentLine() != null) {
@@ -397,6 +414,32 @@ object ConfigManager {
                                 }
                                 tagDailyUnlockLimits = limits
                             }
+                            mt.startsWith("tagActionModes:") -> {
+                                advance()
+                                val actions = mutableMapOf<String, TagActionMode>()
+                                if (currentLine()?.trim() == "{}") {
+                                    advance()
+                                } else {
+                                    while (currentLine() != null) {
+                                        val ll = currentLine()!!
+                                        if (ll.isBlank()) { advance(); continue }
+                                        if (indent(ll) < 6) break
+                                        val lt = ll.trim()
+                                        val colonIdx = lt.indexOf(":")
+                                        if (colonIdx != -1) {
+                                            val tid = parseQuotedString(lt.substring(0, colonIdx).trim())
+                                            val valStr = lt.substring(colonIdx + 1).trim()
+                                            runCatching { TagActionMode.valueOf(valStr) }.getOrNull()?.let {
+                                                actions[tid] = it
+                                            }
+                                            advance()
+                                        } else {
+                                            break
+                                        }
+                                    }
+                                }
+                                tagActionModes = actions
+                            }
                             mt.startsWith("blockedApps:") -> {
                                 advance()
                                 blockedApps = parseStringList(6)
@@ -412,7 +455,8 @@ object ConfigManager {
                             blockMode,
                             nfcTagIds = nfcTagIds,
                             tagUnlockLimits = tagUnlockLimits,
-                            tagDailyUnlockLimits = tagDailyUnlockLimits
+                            tagDailyUnlockLimits = tagDailyUnlockLimits,
+                            tagActionModes = tagActionModes
                         )
                     )
                 } else {

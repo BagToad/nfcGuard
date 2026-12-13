@@ -93,6 +93,9 @@ object TestTags {
         const val LIMIT_HOURS = "modeEditor:limitDialog:hours"
         const val LIMIT_MINUTES = "modeEditor:limitDialog:minutes"
         const val LIMIT_DAILY_MAX = "modeEditor:limitDialog:dailyMax"
+        const val LIMIT_ROLE_UNLOCK_ONLY = "modeEditor:limitDialog:roleUnlockOnly"
+        const val LIMIT_ROLE_LOCK_AND_UNLOCK = "modeEditor:limitDialog:roleLockAndUnlock"
+        const val LIMIT_ROLE_LOCK_ONLY = "modeEditor:limitDialog:roleLockOnly"
         /** Register a brand-new tag without leaving the editor. */
         const val REGISTER_TAG = "modeEditor:registerTag"
 

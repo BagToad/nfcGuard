@@ -8,6 +8,7 @@ import com.andebugulin.nfcguard.BlockDecider
 import com.andebugulin.nfcguard.BlockMode
 import com.andebugulin.nfcguard.Mode
 import com.andebugulin.nfcguard.NfcTag
+import com.andebugulin.nfcguard.TagActionMode
 import com.andebugulin.nfcguard.ui.GuardianTheme
 import com.andebugulin.nfcguard.ui.TestTags
 
@@ -67,7 +68,7 @@ fun ModeEditorScreen(
     availableNfcTags: List<NfcTag>,
     allModes: List<Mode> = emptyList(),  // FIX #8: Pass all modes for NFC usage count
     onBack: () -> Unit,
-    onSave: (List<String>, BlockMode, List<String>, Map<String, Long?>, Map<String, Int?>) -> Unit,
+    onSave: (List<String>, BlockMode, List<String>, Map<String, Long?>, Map<String, Int?>, Map<String, TagActionMode>) -> Unit,
     scannedNfcTagId: MutableState<String?>? = null,
     nfcRegistrationMode: MutableState<Boolean>? = null,
     onRegisterTag: (String, String) -> Boolean = { _, _ -> false }
@@ -78,6 +79,7 @@ fun ModeEditorScreen(
     var selectedNfcTagIds by remember { mutableStateOf(mode.nfcTagIds.toSet()) }
     var tagUnlockLimits by remember { mutableStateOf(mode.tagUnlockLimits) }
     var tagDailyUnlockLimits by remember { mutableStateOf(mode.tagDailyUnlockLimits) }
+    var tagActionModes by remember { mutableStateOf(mode.tagActionModes) }
     var installedApps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
     var searchQuery by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(true) }
@@ -146,8 +148,11 @@ fun ModeEditorScreen(
         counts
     }
 
-    // Check if there's any way to permanently unlock (any selected tag has null limit)
-    val hasPermanentUnlockWay = selectedNfcTagIds.any { tagId -> tagUnlockLimits[tagId] == null }
+    // Check if there's any way to permanently unlock (any selected tag that can unlock and has null limit)
+    val hasPermanentUnlockWay = selectedNfcTagIds.any { tagId ->
+        val action = tagActionModes[tagId] ?: TagActionMode.UNLOCK_ONLY
+        action != TagActionMode.LOCK_ONLY && tagUnlockLimits[tagId] == null
+    }
 
     Box(modifier = Modifier.fillMaxSize().background(GuardianTheme.BackgroundPrimary).windowInsetsPadding(WindowInsets.systemBars)) {
         Column(Modifier.fillMaxSize()) {
@@ -164,7 +169,7 @@ fun ModeEditorScreen(
                         if (!hasPermanentUnlockWay) {
                             showPermanentUnlockWarning = true
                         } else {
-                            onSave(selectedApps.toList(), blockMode, selectedNfcTagIds.toList(), tagUnlockLimits, tagDailyUnlockLimits)
+                            onSave(selectedApps.toList(), blockMode, selectedNfcTagIds.toList(), tagUnlockLimits, tagDailyUnlockLimits, tagActionModes)
                         }
                     },
                     enabled = selectedApps.isNotEmpty(),
@@ -294,6 +299,7 @@ fun ModeEditorScreen(
                             isSelected = isAnySelected,
                             limitMinutes = tagUnlockLimits["ANY"],
                             dailyLimit = tagDailyUnlockLimits["ANY"],
+                            actionMode = tagActionModes["ANY"] ?: TagActionMode.UNLOCK_ONLY,
                             onToggle = {
                                 selectedNfcTagIds = if (isAnySelected) {
                                     selectedNfcTagIds - "ANY"
@@ -314,6 +320,7 @@ fun ModeEditorScreen(
                                 isSelected = isSelected,
                                 limitMinutes = tagUnlockLimits[tag.id],
                                 dailyLimit = tagDailyUnlockLimits[tag.id],
+                                actionMode = tagActionModes[tag.id] ?: TagActionMode.UNLOCK_ONLY,
                                 tagId = tag.id,
                                 usageCount = usageCount,
                                 onToggle = {
@@ -485,13 +492,24 @@ fun ModeEditorScreen(
         TagLimitConfigDialog(
             currentLimit = tagUnlockLimits[tagId],
             currentDailyLimit = tagDailyUnlockLimits[tagId],
+            currentActionMode = tagActionModes[tagId] ?: TagActionMode.UNLOCK_ONLY,
+            allowLockRoles = tagId != "ANY",
             onDismiss = { tagToConfigureLimit = null },
-            onConfirm = { limit, dailyLimit ->
-                tagUnlockLimits = tagUnlockLimits + (tagId to limit)
-                tagDailyUnlockLimits = if (dailyLimit != null && dailyLimit > 0) {
+            onConfirm = { limit, dailyLimit, actionMode ->
+                tagUnlockLimits = if (actionMode == TagActionMode.LOCK_ONLY) {
+                    tagUnlockLimits - tagId
+                } else {
+                    tagUnlockLimits + (tagId to limit)
+                }
+                tagDailyUnlockLimits = if (actionMode != TagActionMode.LOCK_ONLY && dailyLimit != null && dailyLimit > 0) {
                     tagDailyUnlockLimits + (tagId to dailyLimit)
                 } else {
                     tagDailyUnlockLimits - tagId
+                }
+                tagActionModes = if (actionMode == TagActionMode.UNLOCK_ONLY) {
+                    tagActionModes - tagId
+                } else {
+                    tagActionModes + (tagId to actionMode)
                 }
                 tagToConfigureLimit = null
             }
@@ -548,7 +566,7 @@ fun ModeEditorScreen(
                     modifier = Modifier.testTag(TestTags.ModeEditor.NO_PERMANENT_SAVE_ANYWAY),
                     onClick = {
                         showPermanentUnlockWarning = false
-                        onSave(selectedApps.toList(), blockMode, selectedNfcTagIds.toList(), tagUnlockLimits, tagDailyUnlockLimits)
+                        onSave(selectedApps.toList(), blockMode, selectedNfcTagIds.toList(), tagUnlockLimits, tagDailyUnlockLimits, tagActionModes)
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = GuardianTheme.Warning,
@@ -574,6 +592,7 @@ fun TagLimitItem(
     isSelected: Boolean,
     limitMinutes: Long?,
     dailyLimit: Int? = null,
+    actionMode: TagActionMode = TagActionMode.UNLOCK_ONLY,
     tagId: String,
     usageCount: Int = 0,
     onToggle: () -> Unit,
@@ -640,7 +659,7 @@ fun TagLimitItem(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
-                            Icons.Default.Timer,
+                            if (actionMode == TagActionMode.LOCK_ONLY) Icons.Default.Lock else Icons.Default.Timer,
                             contentDescription = null,
                             modifier = Modifier.size(14.dp),
                             tint = Color.White
@@ -650,10 +669,15 @@ fun TagLimitItem(
                         } else {
                             formatDuration(limitMinutes)
                         }
-                        val chipLabel = if (dailyLimit != null && dailyLimit > 0) {
+                        val unlockChip = if (dailyLimit != null && dailyLimit > 0) {
                             stringResource(R.string.modes_daily_limit_chip, durationLabel, dailyLimit)
                         } else {
                             durationLabel
+                        }
+                        val chipLabel = when (actionMode) {
+                            TagActionMode.LOCK_ONLY -> stringResource(R.string.modes_tag_role_lock_only)
+                            TagActionMode.LOCK_AND_UNLOCK -> stringResource(R.string.modes_tag_role_toggle_chip, unlockChip)
+                            TagActionMode.UNLOCK_ONLY -> unlockChip
                         }
                         Text(
                             chipLabel,
@@ -673,9 +697,14 @@ fun TagLimitItem(
 fun TagLimitConfigDialog(
     currentLimit: Long?,
     currentDailyLimit: Int? = null,
+    currentActionMode: TagActionMode = TagActionMode.UNLOCK_ONLY,
+    allowLockRoles: Boolean = true,
     onDismiss: () -> Unit,
-    onConfirm: (Long?, Int?) -> Unit
+    onConfirm: (Long?, Int?, TagActionMode) -> Unit
 ) {
+    var selectedActionMode by remember {
+        mutableStateOf(if (allowLockRoles) currentActionMode else TagActionMode.UNLOCK_ONLY)
+    }
     var selectedOption by remember { mutableIntStateOf(if (currentLimit == null) 0 else 1) } // 0 = permanent, 1 = timed
     var timedHours by remember { mutableStateOf(currentLimit?.let { (it / 60).toString() } ?: "0") }
     var timedMinutes by remember { mutableStateOf(currentLimit?.let { (it % 60).toString() } ?: "15") }
@@ -693,55 +722,121 @@ fun TagLimitConfigDialog(
         detail = stringResource(R.string.modes_caps_how_long_a_tap),
         confirmLabel = stringResource(R.string.home_apply),
         onConfirm = {
-            if (selectedOption == 0) onConfirm(null, null)
-            else onConfirm(totalMinutes, parsedDailyLimit)
+            if (selectedActionMode == TagActionMode.LOCK_ONLY) {
+                onConfirm(null, null, TagActionMode.LOCK_ONLY)
+            } else if (selectedOption == 0) {
+                onConfirm(null, null, selectedActionMode)
+            } else {
+                onConfirm(totalMinutes, parsedDailyLimit, selectedActionMode)
+            }
         },
-        confirmEnabled = selectedOption == 0 || totalMinutes > 0,
+        confirmEnabled = selectedActionMode == TagActionMode.LOCK_ONLY || selectedOption == 0 || totalMinutes > 0,
         confirmModifier = Modifier.testTag(TestTags.ModeEditor.LIMIT_APPLY),
         dismissLabel = stringResource(R.string.home_cancel),
         onDismiss = onDismiss,
         dismissModifier = Modifier.testTag(TestTags.ModeEditor.LIMIT_CANCEL)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SelectableOption(
-                label = stringResource(R.string.modes_permanent),
-                selected = selectedOption == 0,
-                onSelect = { selectedOption = 0 },
-                modifier = Modifier.testTag(TestTags.ModeEditor.LIMIT_PERMANENT)
-            )
-
-            SelectableOption(
-                label = stringResource(R.string.modes_time_limit),
-                selected = selectedOption == 1,
-                onSelect = { selectedOption = 1 },
-                modifier = Modifier.testTag(TestTags.ModeEditor.LIMIT_TIMED)
-            ) {
-                Spacer(Modifier.height(12.dp))
+            if (allowLockRoles) {
+                Text(
+                    stringResource(R.string.modes_tag_action_role),
+                    style = GuardianType.Meta,
+                    color = GuardianTheme.TextSecondary
+                )
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    LimitField(
-                        value = timedHours,
-                        onValueChange = { timedHours = it.filter { c -> c.isDigit() }.take(2) },
-                        label = stringResource(R.string.modes_hours),
-                        modifier = Modifier.weight(1f).testTag(TestTags.ModeEditor.LIMIT_HOURS)
+                    val roles = listOf(
+                        Triple(TagActionMode.UNLOCK_ONLY, R.string.modes_tag_role_unlock_only, TestTags.ModeEditor.LIMIT_ROLE_UNLOCK_ONLY),
+                        Triple(TagActionMode.LOCK_AND_UNLOCK, R.string.modes_tag_role_lock_and_unlock, TestTags.ModeEditor.LIMIT_ROLE_LOCK_AND_UNLOCK),
+                        Triple(TagActionMode.LOCK_ONLY, R.string.modes_tag_role_lock_only, TestTags.ModeEditor.LIMIT_ROLE_LOCK_ONLY)
                     )
-                    LimitField(
-                        value = timedMinutes,
-                        onValueChange = { timedMinutes = it.filter { c -> c.isDigit() }.take(3) },
-                        label = stringResource(R.string.modes_minutes),
-                        modifier = Modifier.weight(1f).testTag(TestTags.ModeEditor.LIMIT_MINUTES)
+                    roles.forEach { (role, labelRes, tag) ->
+                        val isSelected = selectedActionMode == role
+                        Surface(
+                            onClick = { selectedActionMode = role },
+                            shape = RoundedCornerShape(0.dp),
+                            color = if (isSelected) Color.White else Color.Black,
+                            modifier = Modifier
+                                .weight(1f)
+                                .border(1.dp, if (isSelected) Color.White else GuardianTheme.BorderSubtle, RoundedCornerShape(0.dp))
+                                .testTag(tag)
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                FitText(
+                                    stringResource(labelRes),
+                                    style = GuardianType.Meta.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSelected) Color.Black else Color.White
+                                    ),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+            }
+
+            if (selectedActionMode == TagActionMode.LOCK_ONLY) {
+                Surface(
+                    color = Color.Black,
+                    shape = RoundedCornerShape(0.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        stringResource(R.string.modes_tag_role_lock_only_note),
+                        fontSize = 11.sp,
+                        color = GuardianTheme.TextSecondary,
+                        letterSpacing = 0.5.sp,
+                        modifier = Modifier.padding(12.dp)
                     )
                 }
-                Spacer(Modifier.height(8.dp))
-                LimitField(
-                    value = dailyLimitText,
-                    onValueChange = { dailyLimitText = it.filter { c -> c.isDigit() }.take(2) },
-                    label = stringResource(R.string.modes_daily_unlock_limit),
-                    placeholder = stringResource(R.string.modes_daily_limit_unlimited),
-                    modifier = Modifier.fillMaxWidth().testTag(TestTags.ModeEditor.LIMIT_DAILY_MAX)
+            } else {
+                SelectableOption(
+                    label = stringResource(R.string.modes_permanent),
+                    selected = selectedOption == 0,
+                    onSelect = { selectedOption = 0 },
+                    modifier = Modifier.testTag(TestTags.ModeEditor.LIMIT_PERMANENT)
                 )
+
+                SelectableOption(
+                    label = stringResource(R.string.modes_time_limit),
+                    selected = selectedOption == 1,
+                    onSelect = { selectedOption = 1 },
+                    modifier = Modifier.testTag(TestTags.ModeEditor.LIMIT_TIMED)
+                ) {
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        LimitField(
+                            value = timedHours,
+                            onValueChange = { timedHours = it.filter { c -> c.isDigit() }.take(2) },
+                            label = stringResource(R.string.modes_hours),
+                            modifier = Modifier.weight(1f).testTag(TestTags.ModeEditor.LIMIT_HOURS)
+                        )
+                        LimitField(
+                            value = timedMinutes,
+                            onValueChange = { timedMinutes = it.filter { c -> c.isDigit() }.take(3) },
+                            label = stringResource(R.string.modes_minutes),
+                            modifier = Modifier.weight(1f).testTag(TestTags.ModeEditor.LIMIT_MINUTES)
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    LimitField(
+                        value = dailyLimitText,
+                        onValueChange = { dailyLimitText = it.filter { c -> c.isDigit() }.take(2) },
+                        label = stringResource(R.string.modes_daily_unlock_limit),
+                        placeholder = stringResource(R.string.modes_daily_limit_unlimited),
+                        modifier = Modifier.fillMaxWidth().testTag(TestTags.ModeEditor.LIMIT_DAILY_MAX)
+                    )
+                }
             }
         }
     }

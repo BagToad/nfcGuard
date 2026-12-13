@@ -15,6 +15,7 @@ import com.andebugulin.nfcguard.NfcUnlockLogic
 import com.andebugulin.nfcguard.PendingUnlock
 import com.andebugulin.nfcguard.Schedule
 import com.andebugulin.nfcguard.ScheduleClock
+import com.andebugulin.nfcguard.TagActionMode
 import com.andebugulin.nfcguard.receiver.ScheduleAlarmReceiver
 import com.andebugulin.nfcguard.service.BlockerService
 import com.andebugulin.nfcguard.sync.StateSyncer
@@ -138,7 +139,8 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         blockMode: BlockMode = BlockMode.BLOCK_SELECTED,
         nfcTagIds: List<String> = emptyList(),
         tagUnlockLimits: Map<String, Long?> = emptyMap(),
-        tagDailyUnlockLimits: Map<String, Int?> = emptyMap()
+        tagDailyUnlockLimits: Map<String, Int?> = emptyMap(),
+        tagActionModes: Map<String, TagActionMode> = emptyMap()
     ) {
         viewModelScope.launch {
             val newMode = Mode(
@@ -148,7 +150,8 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                 blockMode = blockMode,
                 nfcTagIds = nfcTagIds,
                 tagUnlockLimits = tagUnlockLimits,
-                tagDailyUnlockLimits = tagDailyUnlockLimits
+                tagDailyUnlockLimits = tagDailyUnlockLimits,
+                tagActionModes = tagActionModes
             )
             mutate { it.copy(modes = it.modes + newMode) }
         }
@@ -161,7 +164,8 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
         blockMode: BlockMode,
         nfcTagIds: List<String>,
         tagUnlockLimits: Map<String, Long?> = emptyMap(),
-        tagDailyUnlockLimits: Map<String, Int?> = emptyMap()
+        tagDailyUnlockLimits: Map<String, Int?> = emptyMap(),
+        tagActionModes: Map<String, TagActionMode> = emptyMap()
     ) {
         viewModelScope.launch {
             mutate { state ->
@@ -173,7 +177,8 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                             blockMode = blockMode,
                             nfcTagIds = nfcTagIds,
                             tagUnlockLimits = tagUnlockLimits,
-                            tagDailyUnlockLimits = tagDailyUnlockLimits
+                            tagDailyUnlockLimits = tagDailyUnlockLimits,
+                            tagActionModes = tagActionModes
                         ) else mode
                     }
                 )
@@ -325,7 +330,8 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                                 mode.copy(
                                     nfcTagIds = mode.nfcTagIds.filter { it != tagId },
                                     tagUnlockLimits = mode.tagUnlockLimits - tagId,
-                                    tagDailyUnlockLimits = mode.tagDailyUnlockLimits - tagId
+                                    tagDailyUnlockLimits = mode.tagDailyUnlockLimits - tagId,
+                                    tagActionModes = mode.tagActionModes - tagId
                                 )
                             else -> mode
                         }
@@ -370,11 +376,13 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                     modes = state.modes.map { mode ->
                         if (mode.nfcTagIds.contains(tagId) ||
                             mode.tagUnlockLimits.containsKey(tagId) ||
-                            mode.tagDailyUnlockLimits.containsKey(tagId)
+                            mode.tagDailyUnlockLimits.containsKey(tagId) ||
+                            mode.tagActionModes.containsKey(tagId)
                         ) mode.copy(
                             nfcTagIds = mode.nfcTagIds.filter { it != tagId },
                             tagUnlockLimits = mode.tagUnlockLimits - tagId,
-                            tagDailyUnlockLimits = mode.tagDailyUnlockLimits - tagId
+                            tagDailyUnlockLimits = mode.tagDailyUnlockLimits - tagId,
+                            tagActionModes = mode.tagActionModes - tagId
                         ) else mode
                     },
                     tagDailyUnlockUsage = state.tagDailyUnlockUsage.filterKeys { !it.endsWith(":$tagId") }
@@ -423,10 +431,17 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                         showNfcFeedback(NfcScanFeedback.Conflict(lockResult.conflictedModeNames))
                     } else {
                         val activeModes = state.modes.filter { state.activeModes.contains(it.id) }
-                        val hasNfcLockedMode = activeModes.any { it.nfcTagIds.isNotEmpty() }
-                        if (hasNfcLockedMode && state.activeModes.isNotEmpty()) {
-                            AppLogger.log("NFC", "WRONG TAG for active modes (tag=$tagId, activeModes=${state.activeModes})")
-                            showNfcFeedback(NfcScanFeedback.WrongTag)
+                        val alreadyLockedByLockOnly = activeModes.filter {
+                            it.nfcTagIds.contains(tagId) && !it.canTagUnlock(tagId) && it.canTagLock(tagId)
+                        }
+                        if (alreadyLockedByLockOnly.isNotEmpty()) {
+                            showNfcFeedback(NfcScanFeedback.Locked(alreadyLockedByLockOnly.map { it.name }))
+                        } else {
+                            val hasNfcLockedMode = activeModes.any { it.nfcTagIds.isNotEmpty() }
+                            if (hasNfcLockedMode && state.activeModes.isNotEmpty()) {
+                                AppLogger.log("NFC", "WRONG TAG for active modes (tag=$tagId, activeModes=${state.activeModes})")
+                                showNfcFeedback(NfcScanFeedback.WrongTag)
+                            }
                         }
                     }
                 }
@@ -572,14 +587,17 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                         val cleaned = mode.nfcTagIds.filter { it in validTagIds || it == "ANY" }
                         val cleanedLimits = mode.tagUnlockLimits.filterKeys { it in validTagIds || it == "ANY" }
                         val cleanedDailyLimits = mode.tagDailyUnlockLimits.filterKeys { it in validTagIds || it == "ANY" }
+                        val cleanedActionModes = mode.tagActionModes.filterKeys { it in validTagIds || it == "ANY" }
                         if (cleaned != mode.nfcTagIds ||
                             cleanedLimits != mode.tagUnlockLimits ||
-                            cleanedDailyLimits != mode.tagDailyUnlockLimits
+                            cleanedDailyLimits != mode.tagDailyUnlockLimits ||
+                            cleanedActionModes != mode.tagActionModes
                         ) {
                             mode.copy(
                                 nfcTagIds = cleaned,
                                 tagUnlockLimits = cleanedLimits,
-                                tagDailyUnlockLimits = cleanedDailyLimits
+                                tagDailyUnlockLimits = cleanedDailyLimits,
+                                tagActionModes = cleanedActionModes
                             )
                         } else mode
                     }

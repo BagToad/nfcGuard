@@ -22,7 +22,8 @@ class NfcUnlockLogicTest {
         blockedApps: List<String> = listOf("com.example.app"),
         nfcTagIds: List<String> = emptyList(),
         tagUnlockLimits: Map<String, Long?> = emptyMap(),
-        tagDailyUnlockLimits: Map<String, Int?> = emptyMap()
+        tagDailyUnlockLimits: Map<String, Int?> = emptyMap(),
+        tagActionModes: Map<String, TagActionMode> = emptyMap()
     ) = Mode(
         id = id,
         name = id,
@@ -30,7 +31,8 @@ class NfcUnlockLogicTest {
         blockMode = blockMode,
         nfcTagIds = nfcTagIds,
         tagUnlockLimits = tagUnlockLimits,
-        tagDailyUnlockLimits = tagDailyUnlockLimits
+        tagDailyUnlockLimits = tagDailyUnlockLimits,
+        tagActionModes = tagActionModes
     )
 
     private fun dailySchedule(
@@ -532,11 +534,41 @@ class NfcUnlockLogicTest {
         assertEquals(1, pending.modeDailyRemaining["m2"])
     }
 
-    // ─── Tap-to-lock ────────────────────────────────────────────────────────
+    // ─── Tap-to-lock & tag action roles ─────────────────────────────────────
 
     @Test
-    fun applyTapToLock_activatesInactiveLinkedMode() {
-        val m = mode("m1", nfcTagIds = listOf("tag-1"))
+    fun applyTapToLock_unlockOnlyDefault_doesNotLock() {
+        val m = mode("m1", nfcTagIds = listOf("tag-1")) // defaults to UNLOCK_ONLY
+        val state = AppState(modes = listOf(m), activeModes = emptySet())
+
+        val res = NfcUnlockLogic.applyTapToLock(state, "tag-1", now = 1_000L)
+        assertTrue(res.lockedModeIds.isEmpty())
+        assertFalse(res.newState.activeModes.contains("m1"))
+    }
+
+    @Test
+    fun lockOnlyTag_locksInactiveMode_andNeverUnlocksActiveMode() {
+        val m = mode(
+            "m1",
+            nfcTagIds = listOf("tag-lock"),
+            tagActionModes = mapOf("tag-lock" to TagActionMode.LOCK_ONLY)
+        )
+        val inactiveState = AppState(modes = listOf(m), activeModes = emptySet())
+        val lockRes = NfcUnlockLogic.applyTapToLock(inactiveState, "tag-lock", now = 1_000L)
+        assertEquals(setOf("m1"), lockRes.lockedModeIds)
+        assertTrue(lockRes.newState.activeModes.contains("m1"))
+
+        val unlockScan = NfcUnlockLogic.evaluateUnlockScan(lockRes.newState, "tag-lock", 1, 600, "2026-12-13")
+        assertTrue(unlockScan is NfcUnlockLogic.UnlockScanResult.NoMatch)
+    }
+
+    @Test
+    fun applyTapToLock_activatesInactiveLinkedMode_whenLockAndUnlock() {
+        val m = mode(
+            "m1",
+            nfcTagIds = listOf("tag-1"),
+            tagActionModes = mapOf("tag-1" to TagActionMode.LOCK_AND_UNLOCK)
+        )
         val state = AppState(modes = listOf(m), activeModes = emptySet())
 
         val res = NfcUnlockLogic.applyTapToLock(state, "tag-1", now = 1_000L)
@@ -547,7 +579,11 @@ class NfcUnlockLogicTest {
 
     @Test
     fun applyTapToLock_modeOnTimedBreak_clearsReactivationAndRestoresPausedTimer() {
-        val m = mode("m1", nfcTagIds = listOf("tag-1"))
+        val m = mode(
+            "m1",
+            nfcTagIds = listOf("tag-1"),
+            tagActionModes = mapOf("tag-1" to TagActionMode.LOCK_AND_UNLOCK)
+        )
         val state = AppState(
             modes = listOf(m),
             activeModes = emptySet(),
@@ -564,9 +600,9 @@ class NfcUnlockLogicTest {
 
     @Test
     fun applyTapToLock_ignoresAnyWildcardAndRespectsBlockModeConflict() {
-        val mAny = mode("mAny", nfcTagIds = listOf("ANY"))
-        val mBlock = mode("mBlock", blockMode = BlockMode.BLOCK_SELECTED, nfcTagIds = listOf("tag-1"))
-        val mAllow = mode("mAllow", blockMode = BlockMode.ALLOW_SELECTED, nfcTagIds = listOf("tag-1"))
+        val mAny = mode("mAny", nfcTagIds = listOf("ANY"), tagActionModes = mapOf("ANY" to TagActionMode.LOCK_AND_UNLOCK))
+        val mBlock = mode("mBlock", blockMode = BlockMode.BLOCK_SELECTED, nfcTagIds = listOf("tag-1"), tagActionModes = mapOf("tag-1" to TagActionMode.LOCK_ONLY))
+        val mAllow = mode("mAllow", blockMode = BlockMode.ALLOW_SELECTED, nfcTagIds = listOf("tag-1"), tagActionModes = mapOf("tag-1" to TagActionMode.LOCK_ONLY))
         val state = AppState(
             modes = listOf(mAny, mBlock, mAllow),
             activeModes = setOf("mBlock")

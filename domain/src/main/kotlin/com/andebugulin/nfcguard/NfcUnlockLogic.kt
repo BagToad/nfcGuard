@@ -58,6 +58,7 @@ object NfcUnlockLogic {
             if (tagIds.isNotEmpty()) {
                 val tagMatches = tagIds.contains(tagId) || tagIds.contains("ANY")
                 if (!tagMatches) return@forEach
+                if (!mode.canTagUnlock(tagId)) return@forEach
 
                 val dailyLimit = mode.getDailyLimitForTag(tagId)
                 if (dailyLimit != null && dailyLimit > 0 && currentDayKey.isNotEmpty()) {
@@ -242,8 +243,9 @@ object NfcUnlockLogic {
     )
 
     /**
-     * Activate any inactive mode explicitly linked to [tagId] (including modes
-     * currently paused on a temporary timed unlock). Wildcard "ANY" and empty
+     * Activate any inactive mode explicitly linked to [tagId] whose tag role
+     * permits locking (`LOCK_ONLY` or `LOCK_AND_UNLOCK`), including modes
+     * currently paused on a temporary timed unlock. Wildcard "ANY" and empty
      * tag lists do not trigger tap-to-lock so unrelated tags don't lock modes
      * unexpectedly.
      */
@@ -253,7 +255,9 @@ object NfcUnlockLogic {
         now: Long
     ): TapToLockResult {
         val candidateModes = state.modes.filter { mode ->
-            !state.activeModes.contains(mode.id) && mode.nfcTagIds.contains(tagId)
+            !state.activeModes.contains(mode.id) &&
+                mode.nfcTagIds.contains(tagId) &&
+                mode.canTagLock(tagId)
         }
         if (candidateModes.isEmpty()) {
             return TapToLockResult(state, emptySet())
