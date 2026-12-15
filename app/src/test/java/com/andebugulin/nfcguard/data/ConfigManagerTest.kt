@@ -2,6 +2,7 @@ package com.andebugulin.nfcguard.data
 
 import com.andebugulin.nfcguard.AppState
 import com.andebugulin.nfcguard.BlockMode
+import com.andebugulin.nfcguard.TagActionMode
 import com.andebugulin.nfcguard.testing.mode
 import com.andebugulin.nfcguard.testing.schedule
 import com.andebugulin.nfcguard.testing.tag
@@ -56,6 +57,38 @@ class ConfigManagerTest {
         assertTrue(allow.tagUnlockLimits.containsKey("ANY"))
 
         assertEquals(listOf("t1"), out.modes.single { it.id == "m1" }.nfcTagIds)
+    }
+
+    @Test fun `json and yaml preserve per-tag daily unlock limits and action roles`() {
+        val state = AppState(
+            modes = listOf(
+                mode(
+                    id = "m1",
+                    name = "Focus",
+                    apps = listOf("com.a"),
+                    tagIds = listOf("t1", "t2"),
+                    limits = mapOf("t1" to 60L)
+                ).copy(
+                    tagDailyUnlockLimits = mapOf("t1" to 2, "ANY" to null),
+                    tagActionModes = mapOf("t1" to TagActionMode.LOCK_AND_UNLOCK, "t2" to TagActionMode.LOCK_ONLY)
+                )
+            ),
+            nfcTags = listOf(tag(id = "t1", name = "Desk"), tag(id = "t2", name = "Door"))
+        )
+
+        val jsonOut = ConfigManager.importFromJson(ConfigManager.exportToJson(state))
+        val jsonMode = jsonOut.modes.single()
+        assertEquals(2, jsonMode.tagDailyUnlockLimits["t1"])
+        assertTrue(jsonMode.tagDailyUnlockLimits.containsKey("ANY"))
+        assertEquals(TagActionMode.LOCK_AND_UNLOCK, jsonMode.tagActionModes["t1"])
+        assertEquals(TagActionMode.LOCK_ONLY, jsonMode.tagActionModes["t2"])
+
+        val yamlOut = ConfigManager.importFromYaml(ConfigManager.exportToYaml(state))
+        val yamlMode = yamlOut.modes.single()
+        assertEquals(2, yamlMode.tagDailyUnlockLimits["t1"])
+        assertTrue(yamlMode.tagDailyUnlockLimits.containsKey("ANY"))
+        assertEquals(TagActionMode.LOCK_AND_UNLOCK, yamlMode.tagActionModes["t1"])
+        assertEquals(TagActionMode.LOCK_ONLY, yamlMode.tagActionModes["t2"])
     }
 
     @Test fun `json export never contains runtime state`() {

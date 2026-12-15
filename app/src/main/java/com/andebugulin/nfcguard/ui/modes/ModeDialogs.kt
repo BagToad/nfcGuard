@@ -350,7 +350,9 @@ fun ActivationOptionsDialog(
 data class UnlockModeInfo(
     val id: String,
     val name: String,
-    val limitMinutes: Long? // null = permanent allowed
+    val limitMinutes: Long?, // null = permanent allowed
+    val dailyLimit: Int? = null,
+    val dailyRemaining: Int? = null
 )
 
 @Composable
@@ -443,14 +445,24 @@ fun UnlockDurationDialog(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(Modifier.width(10.dp))
-                                Text(
-                                    mode.name.uppercase(),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isSelected) Color.Black else Color.White,
-                                    letterSpacing = 1.sp,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        mode.name.uppercase(),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSelected) Color.Black else Color.White,
+                                        letterSpacing = 1.sp
+                                    )
+                                    if (mode.dailyLimit != null && mode.dailyRemaining != null) {
+                                        Text(
+                                            stringResource(R.string.modes_daily_remaining, mode.dailyRemaining, mode.dailyLimit),
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isSelected) GuardianTheme.OnLightSurfaceSecondaryText else GuardianTheme.TextTertiary,
+                                            letterSpacing = 0.5.sp
+                                        )
+                                    }
+                                }
                                 Text(
                                     if (mode.limitMinutes == null) stringResource(R.string.modes_permanent) else stringResource(R.string.modes_limit_max, formatDuration(mode.limitMinutes)),
                                     fontSize = 9.sp,
@@ -462,13 +474,25 @@ fun UnlockDurationDialog(
                         }
                     }
                 } else {
-                    Text(
-                        modes.firstOrNull()?.name?.uppercase() ?: "",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = GuardianTheme.TextSecondary,
-                        letterSpacing = 1.sp
-                    )
+                    val single = modes.firstOrNull()
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            single?.name?.uppercase() ?: "",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = GuardianTheme.TextSecondary,
+                            letterSpacing = 1.sp
+                        )
+                        if (single?.dailyLimit != null && single.dailyRemaining != null) {
+                            Text(
+                                stringResource(R.string.modes_daily_remaining, single.dailyRemaining, single.dailyLimit),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = GuardianTheme.HighlightAccent,
+                                letterSpacing = 1.sp
+                            )
+                        }
+                    }
                 }
 
                 Text(

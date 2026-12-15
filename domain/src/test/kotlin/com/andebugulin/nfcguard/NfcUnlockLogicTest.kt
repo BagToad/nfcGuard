@@ -21,14 +21,18 @@ class NfcUnlockLogicTest {
         blockMode: BlockMode = BlockMode.BLOCK_SELECTED,
         blockedApps: List<String> = listOf("com.example.app"),
         nfcTagIds: List<String> = emptyList(),
-        tagUnlockLimits: Map<String, Long?> = emptyMap()
+        tagUnlockLimits: Map<String, Long?> = emptyMap(),
+        tagDailyUnlockLimits: Map<String, Int?> = emptyMap(),
+        tagActionModes: Map<String, TagActionMode> = emptyMap()
     ) = Mode(
         id = id,
         name = id,
         blockedApps = blockedApps,
         blockMode = blockMode,
         nfcTagIds = nfcTagIds,
-        tagUnlockLimits = tagUnlockLimits
+        tagUnlockLimits = tagUnlockLimits,
+        tagDailyUnlockLimits = tagDailyUnlockLimits,
+        tagActionModes = tagActionModes
     )
 
     private fun dailySchedule(
@@ -435,5 +439,178 @@ class NfcUnlockLogicTest {
         )
         val pending = NfcUnlockLogic.computePendingUnlock(state, "tag-1", 2, 3 * 60)
         assertEquals(setOf("s1"), pending!!.schedulesToDeactivate)
+    }
+
+    // ─── Per-tag daily unlock limits ────────────────────────────────────────
+
+    @Test
+    fun dailyLimit_tracksUsageBlocksWhenExhaustedAndResetsNextDay() {
+        val m = mode(
+            "m1",
+            nfcTagIds = listOf("tag-1"),
+            tagUnlockLimits = mapOf("tag-1" to 60L),
+            tagDailyUnlockLimits = mapOf("tag-1" to 2)
+        )
+        var state = AppState(modes = listOf(m), activeModes = setOf("m1"))
+
+        // 1st unlock on day 1 -> 2 remaining
+        val scan1 = NfcUnlockLogic.evaluateUnlockScan(state, "tag-1", 1, 600, "2026-12-13")
+        assertTrue(scan1 is NfcUnlockLogic.UnlockScanResult.Ready)
+        val p1 = (scan1 as NfcUnlockLogic.UnlockScanResult.Ready).pending
+        assertEquals(2, p1.modeDailyRemaining["m1"])
+        assertEquals(2, p1.modeDailyLimits["m1"])
+
+        state = NfcUnlockLogic.applyUnlock(
+            state, p1, selectedModeIds = null, reactivateAtMillis = 2_000L,
+            now = 1_000L, currentDayOfWeek = 1, currentMinuteOfDay = 600, currentDayKey = "2026-12-13"
+        ).newState
+        // Relock
+        state = state.copy(activeModes = setOf("m1"), timedModeReactivations = emptyMap())
+
+        // 2nd unlock on day 1 -> 1 remaining
+        val scan2 = NfcUnlockLogic.evaluateUnlockScan(state, "tag-1", 1, 700, "2026-12-13")
+        assertTrue(scan2 is NfcUnlockLogic.UnlockScanResult.Ready)
+        val p2 = (scan2 as NfcUnlockLogic.UnlockScanResult.Ready).pending
+        assertEquals(1, p2.modeDailyRemaining["m1"])
+
+        state = NfcUnlockLogic.applyUnlock(
+            state, p2, selectedModeIds = null, reactivateAtMillis = 4_000L,
+            now = 3_000L, currentDayOfWeek = 1, currentMinuteOfDay = 700, currentDayKey = "2026-12-13"
+        ).newState
+        // Relock
+        state = state.copy(activeModes = setOf("m1"), timedModeReactivations = emptyMap())
+
+        // 3rd attempt on day 1 -> DailyLimitReached
+        val scan3 = NfcUnlockLogic.evaluateUnlockScan(state, "tag-1", 1, 800, "2026-12-13")
+        assertTrue(scan3 is NfcUnlockLogic.UnlockScanResult.DailyLimitReached)
+        assertEquals(setOf("m1"), (scan3 as NfcUnlockLogic.UnlockScanResult.DailyLimitReached).modeIds)
+        assertNull(NfcUnlockLogic.computePendingUnlock(state, "tag-1", 1, 800, "2026-12-13"))
+
+        // Next calendar day -> quota resets to 2
+        val scanNextDay = NfcUnlockLogic.evaluateUnlockScan(state, "tag-1", 2, 600, "2026-12-14")
+        assertTrue(scanNextDay is NfcUnlockLogic.UnlockScanResult.Ready)
+        assertEquals(2, (scanNextDay as NfcUnlockLogic.UnlockScanResult.Ready).pending.modeDailyRemaining["m1"])
+    }
+
+    @Test
+    fun dailyLimit_anyWildcardSharesDailyPoolAcrossTags() {
+        val m = mode(
+            "m1",
+            nfcTagIds = listOf("ANY"),
+            tagUnlockLimits = mapOf("ANY" to 30L),
+            tagDailyUnlockLimits = mapOf("ANY" to 1)
+        )
+        var state = AppState(modes = listOf(m), activeModes = setOf("m1"))
+
+        val p1 = (NfcUnlockLogic.evaluateUnlockScan(state, "tag-A", 1, 600, "2026-12-13")
+            as NfcUnlockLogic.UnlockScanResult.Ready).pending
+        state = NfcUnlockLogic.applyUnlock(
+            state, p1, null, 2_000L, 1_000L, 1, 600, "2026-12-13"
+        ).newState.copy(activeModes = setOf("m1"), timedModeReactivations = emptyMap())
+
+        // Different tag still hits the shared "ANY" 1/day cap
+        val scan2 = NfcUnlockLogic.evaluateUnlockScan(state, "tag-B", 1, 610, "2026-12-13")
+        assertTrue(scan2 is NfcUnlockLogic.UnlockScanResult.DailyLimitReached)
+    }
+
+    @Test
+    fun dailyLimit_partialExhaustionAcrossTwoModes() {
+        val m1 = mode("m1", nfcTagIds = listOf("tag-1"), tagDailyUnlockLimits = mapOf("tag-1" to 1))
+        val m2 = mode("m2", nfcTagIds = listOf("tag-1"), tagDailyUnlockLimits = mapOf("tag-1" to 2))
+        val state = AppState(
+            modes = listOf(m1, m2),
+            activeModes = setOf("m1", "m2"),
+            tagDailyUnlockUsage = mapOf(
+                "m1:tag-1" to DailyUnlockUsage("2026-12-13", 1),
+                "m2:tag-1" to DailyUnlockUsage("2026-12-13", 1)
+            )
+        )
+
+        val scan = NfcUnlockLogic.evaluateUnlockScan(state, "tag-1", 1, 600, "2026-12-13")
+        assertTrue(scan is NfcUnlockLogic.UnlockScanResult.Ready)
+        val pending = (scan as NfcUnlockLogic.UnlockScanResult.Ready).pending
+        assertEquals(setOf("m2"), pending.modeIds)
+        assertEquals(setOf("m1"), pending.exhaustedModeIds)
+        assertEquals(1, pending.modeDailyRemaining["m2"])
+    }
+
+    // ─── Tap-to-lock & tag action roles ─────────────────────────────────────
+
+    @Test
+    fun applyTapToLock_unlockOnlyDefault_doesNotLock() {
+        val m = mode("m1", nfcTagIds = listOf("tag-1")) // defaults to UNLOCK_ONLY
+        val state = AppState(modes = listOf(m), activeModes = emptySet())
+
+        val res = NfcUnlockLogic.applyTapToLock(state, "tag-1", now = 1_000L)
+        assertTrue(res.lockedModeIds.isEmpty())
+        assertFalse(res.newState.activeModes.contains("m1"))
+    }
+
+    @Test
+    fun lockOnlyTag_locksInactiveMode_andNeverUnlocksActiveMode() {
+        val m = mode(
+            "m1",
+            nfcTagIds = listOf("tag-lock"),
+            tagActionModes = mapOf("tag-lock" to TagActionMode.LOCK_ONLY)
+        )
+        val inactiveState = AppState(modes = listOf(m), activeModes = emptySet())
+        val lockRes = NfcUnlockLogic.applyTapToLock(inactiveState, "tag-lock", now = 1_000L)
+        assertEquals(setOf("m1"), lockRes.lockedModeIds)
+        assertTrue(lockRes.newState.activeModes.contains("m1"))
+
+        val unlockScan = NfcUnlockLogic.evaluateUnlockScan(lockRes.newState, "tag-lock", 1, 600, "2026-12-13")
+        assertTrue(unlockScan is NfcUnlockLogic.UnlockScanResult.NoMatch)
+    }
+
+    @Test
+    fun applyTapToLock_activatesInactiveLinkedMode_whenLockAndUnlock() {
+        val m = mode(
+            "m1",
+            nfcTagIds = listOf("tag-1"),
+            tagActionModes = mapOf("tag-1" to TagActionMode.LOCK_AND_UNLOCK)
+        )
+        val state = AppState(modes = listOf(m), activeModes = emptySet())
+
+        val res = NfcUnlockLogic.applyTapToLock(state, "tag-1", now = 1_000L)
+        assertEquals(setOf("m1"), res.lockedModeIds)
+        assertTrue(res.newState.activeModes.contains("m1"))
+        assertTrue(res.newState.manuallyActivatedModes.contains("m1"))
+    }
+
+    @Test
+    fun applyTapToLock_modeOnTimedBreak_clearsReactivationAndRestoresPausedTimer() {
+        val m = mode(
+            "m1",
+            nfcTagIds = listOf("tag-1"),
+            tagActionModes = mapOf("tag-1" to TagActionMode.LOCK_AND_UNLOCK)
+        )
+        val state = AppState(
+            modes = listOf(m),
+            activeModes = emptySet(),
+            timedModeReactivations = mapOf("m1" to 5_000_000L),
+            pausedModeRemainingMs = mapOf("m1" to 600_000L)
+        )
+
+        val res = NfcUnlockLogic.applyTapToLock(state, "tag-1", now = 2_000_000L)
+        assertEquals(setOf("m1"), res.lockedModeIds)
+        assertTrue(res.newState.activeModes.contains("m1"))
+        assertFalse(res.newState.timedModeReactivations.containsKey("m1"))
+        assertEquals(2_600_000L, res.newState.timedModeDeactivations["m1"])
+    }
+
+    @Test
+    fun applyTapToLock_ignoresAnyWildcardAndRespectsBlockModeConflict() {
+        val mAny = mode("mAny", nfcTagIds = listOf("ANY"), tagActionModes = mapOf("ANY" to TagActionMode.LOCK_AND_UNLOCK))
+        val mBlock = mode("mBlock", blockMode = BlockMode.BLOCK_SELECTED, nfcTagIds = listOf("tag-1"), tagActionModes = mapOf("tag-1" to TagActionMode.LOCK_ONLY))
+        val mAllow = mode("mAllow", blockMode = BlockMode.ALLOW_SELECTED, nfcTagIds = listOf("tag-1"), tagActionModes = mapOf("tag-1" to TagActionMode.LOCK_ONLY))
+        val state = AppState(
+            modes = listOf(mAny, mBlock, mAllow),
+            activeModes = setOf("mBlock")
+        )
+
+        val res = NfcUnlockLogic.applyTapToLock(state, "tag-1", now = 1_000L)
+        assertTrue(res.lockedModeIds.isEmpty())
+        assertEquals(listOf("mAllow"), res.conflictedModeNames)
+        assertFalse(res.newState.activeModes.contains("mAny"))
     }
 }

@@ -15,6 +15,7 @@ import com.andebugulin.nfcguard.NfcUnlockLogic
 import com.andebugulin.nfcguard.PendingUnlock
 import com.andebugulin.nfcguard.Schedule
 import com.andebugulin.nfcguard.ScheduleClock
+import com.andebugulin.nfcguard.TagActionMode
 import com.andebugulin.nfcguard.receiver.ScheduleAlarmReceiver
 import com.andebugulin.nfcguard.service.BlockerService
 import com.andebugulin.nfcguard.sync.StateSyncer
@@ -52,9 +53,32 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     private val _challengeDurationSeconds = MutableStateFlow(CHALLENGE_DEFAULT_SECONDS)
     val challengeDurationSeconds: StateFlow<Int> = _challengeDurationSeconds
 
+    /** Transient full-screen feedback after an NFC tap (locked, daily limit, wrong tag, conflict). */
+    sealed class NfcScanFeedback {
+        object WrongTag : NfcScanFeedback()
+        data class DailyLimitReached(val modeNames: List<String>) : NfcScanFeedback()
+        data class Locked(val modeNames: List<String>) : NfcScanFeedback()
+        data class Conflict(val modeNames: List<String>) : NfcScanFeedback()
+    }
+
     /** Pending NFC unlock awaiting user duration choice */
     private val _pendingUnlock = MutableStateFlow<PendingUnlock?>(null)
     val pendingUnlock: StateFlow<PendingUnlock?> = _pendingUnlock
+
+    private val _nfcFeedback = MutableStateFlow<NfcScanFeedback?>(null)
+    val nfcFeedback: StateFlow<NfcScanFeedback?> = _nfcFeedback
+
+    private fun todayKey(): String = java.time.LocalDate.now().toString()
+
+    private fun showNfcFeedback(feedback: NfcScanFeedback) {
+        _nfcFeedback.value = feedback
+        viewModelScope.launch {
+            delay(2200)
+            if (_nfcFeedback.value == feedback) {
+                _nfcFeedback.value = null
+            }
+        }
+    }
 
     init {
         // Safe Regime is intentionally outside AppState (so config import
@@ -109,7 +133,15 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
     private suspend fun mutate(transform: (AppState) -> AppState): AppState =
         repo.update(transform)
 
-    fun addMode(name: String, blockedApps: List<String>, blockMode: BlockMode = BlockMode.BLOCK_SELECTED, nfcTagIds: List<String> = emptyList(), tagUnlockLimits: Map<String, Long?> = emptyMap()) {
+    fun addMode(
+        name: String,
+        blockedApps: List<String>,
+        blockMode: BlockMode = BlockMode.BLOCK_SELECTED,
+        nfcTagIds: List<String> = emptyList(),
+        tagUnlockLimits: Map<String, Long?> = emptyMap(),
+        tagDailyUnlockLimits: Map<String, Int?> = emptyMap(),
+        tagActionModes: Map<String, TagActionMode> = emptyMap()
+    ) {
         viewModelScope.launch {
             val newMode = Mode(
                 id = java.util.UUID.randomUUID().toString(),
@@ -117,13 +149,24 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                 blockedApps = blockedApps,
                 blockMode = blockMode,
                 nfcTagIds = nfcTagIds,
-                tagUnlockLimits = tagUnlockLimits
+                tagUnlockLimits = tagUnlockLimits,
+                tagDailyUnlockLimits = tagDailyUnlockLimits,
+                tagActionModes = tagActionModes
             )
             mutate { it.copy(modes = it.modes + newMode) }
         }
     }
 
-    fun updateMode(id: String, name: String, blockedApps: List<String>, blockMode: BlockMode, nfcTagIds: List<String>, tagUnlockLimits: Map<String, Long?> = emptyMap()) {
+    fun updateMode(
+        id: String,
+        name: String,
+        blockedApps: List<String>,
+        blockMode: BlockMode,
+        nfcTagIds: List<String>,
+        tagUnlockLimits: Map<String, Long?> = emptyMap(),
+        tagDailyUnlockLimits: Map<String, Int?> = emptyMap(),
+        tagActionModes: Map<String, TagActionMode> = emptyMap()
+    ) {
         viewModelScope.launch {
             mutate { state ->
                 state.copy(
@@ -133,7 +176,9 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                             blockedApps = blockedApps,
                             blockMode = blockMode,
                             nfcTagIds = nfcTagIds,
-                            tagUnlockLimits = tagUnlockLimits
+                            tagUnlockLimits = tagUnlockLimits,
+                            tagDailyUnlockLimits = tagDailyUnlockLimits,
+                            tagActionModes = tagActionModes
                         ) else mode
                     }
                 )
@@ -284,7 +329,9 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                             !shouldLink && isLinked ->
                                 mode.copy(
                                     nfcTagIds = mode.nfcTagIds.filter { it != tagId },
-                                    tagUnlockLimits = mode.tagUnlockLimits - tagId
+                                    tagUnlockLimits = mode.tagUnlockLimits - tagId,
+                                    tagDailyUnlockLimits = mode.tagDailyUnlockLimits - tagId,
+                                    tagActionModes = mode.tagActionModes - tagId
                                 )
                             else -> mode
                         }
@@ -327,10 +374,18 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                 state.copy(
                     nfcTags = state.nfcTags.filter { it.id != tagId },
                     modes = state.modes.map { mode ->
-                        if (mode.nfcTagIds.contains(tagId)) mode.copy(
-                            nfcTagIds = mode.nfcTagIds.filter { it != tagId }
+                        if (mode.nfcTagIds.contains(tagId) ||
+                            mode.tagUnlockLimits.containsKey(tagId) ||
+                            mode.tagDailyUnlockLimits.containsKey(tagId) ||
+                            mode.tagActionModes.containsKey(tagId)
+                        ) mode.copy(
+                            nfcTagIds = mode.nfcTagIds.filter { it != tagId },
+                            tagUnlockLimits = mode.tagUnlockLimits - tagId,
+                            tagDailyUnlockLimits = mode.tagDailyUnlockLimits - tagId,
+                            tagActionModes = mode.tagActionModes - tagId
                         ) else mode
-                    }
+                    },
+                    tagDailyUnlockUsage = state.tagDailyUnlockUsage.filterKeys { !it.endsWith(":$tagId") }
                 )
             }
         }
@@ -338,18 +393,59 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
 
     fun handleNfcTag(tagId: String) {
         viewModelScope.launch {
-            AppLogger.log("NFC", "handleNfcTag: tagId=$tagId, activeModes=${repo.current.activeModes}")
-            val moment = ScheduleClock.momentOf(System.currentTimeMillis())
+            val state = repo.current
+            AppLogger.log("NFC", "handleNfcTag: tagId=$tagId, activeModes=${state.activeModes}")
+            val now = System.currentTimeMillis()
+            val moment = ScheduleClock.momentOf(now)
+            val dayKey = todayKey()
 
-            val pending = NfcUnlockLogic.computePendingUnlock(
-                state = repo.current,
+            when (val scan = NfcUnlockLogic.evaluateUnlockScan(
+                state = state,
                 tagId = tagId,
                 currentDayOfWeek = moment.day,
-                currentMinuteOfDay = moment.minuteOfDay
-            ) ?: return@launch
-
-            AppLogger.log("NFC", "Pending unlock: modes=${pending.modeIds}, schedules=${pending.schedulesToDeactivate}, limit=${pending.maxLimitMinutes}")
-            _pendingUnlock.value = pending
+                currentMinuteOfDay = moment.minuteOfDay,
+                currentDayKey = dayKey
+            )) {
+                is NfcUnlockLogic.UnlockScanResult.Ready -> {
+                    val pending = scan.pending
+                    AppLogger.log("NFC", "Pending unlock: modes=${pending.modeIds}, schedules=${pending.schedulesToDeactivate}, limit=${pending.maxLimitMinutes}")
+                    _pendingUnlock.value = pending
+                }
+                is NfcUnlockLogic.UnlockScanResult.DailyLimitReached -> {
+                    val names = scan.modeIds.mapNotNull { id -> state.modes.find { it.id == id }?.name }
+                    AppLogger.log("NFC", "DAILY LIMIT REACHED for tag=$tagId modes=$names")
+                    showNfcFeedback(NfcScanFeedback.DailyLimitReached(names))
+                }
+                is NfcUnlockLogic.UnlockScanResult.NoMatch -> {
+                    // Try tap-to-lock for any inactive mode explicitly linked to this tag
+                    val lockResult = NfcUnlockLogic.applyTapToLock(state, tagId, now)
+                    if (lockResult.lockedModeIds.isNotEmpty()) {
+                        val names = lockResult.lockedModeIds.mapNotNull { id ->
+                            lockResult.newState.modes.find { it.id == id }?.name
+                        }
+                        AppLogger.log("NFC", "Tap-to-lock activated modes=$names (tag=$tagId)")
+                        mutate { lockResult.newState }
+                        showNfcFeedback(NfcScanFeedback.Locked(names))
+                    } else if (lockResult.conflictedModeNames.isNotEmpty()) {
+                        AppLogger.log("NFC", "Tap-to-lock conflict for modes=${lockResult.conflictedModeNames}")
+                        showNfcFeedback(NfcScanFeedback.Conflict(lockResult.conflictedModeNames))
+                    } else {
+                        val activeModes = state.modes.filter { state.activeModes.contains(it.id) }
+                        val alreadyLockedByLockOnly = activeModes.filter {
+                            it.nfcTagIds.contains(tagId) && !it.canTagUnlock(tagId) && it.canTagLock(tagId)
+                        }
+                        if (alreadyLockedByLockOnly.isNotEmpty()) {
+                            showNfcFeedback(NfcScanFeedback.Locked(alreadyLockedByLockOnly.map { it.name }))
+                        } else {
+                            val hasNfcLockedMode = activeModes.any { it.nfcTagIds.isNotEmpty() }
+                            if (hasNfcLockedMode && state.activeModes.isNotEmpty()) {
+                                AppLogger.log("NFC", "WRONG TAG for active modes (tag=$tagId, activeModes=${state.activeModes})")
+                                showNfcFeedback(NfcScanFeedback.WrongTag)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -371,7 +467,8 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                 reactivateAtMillis = reactivateAtMillis,
                 now = now,
                 currentDayOfWeek = moment.day,
-                currentMinuteOfDay = moment.minuteOfDay
+                currentMinuteOfDay = moment.minuteOfDay,
+                currentDayKey = todayKey()
             )
 
             AppLogger.log("NFC", "Confirming unlock: modes=${result.unlockedModeIds} (of ${pending.modeIds}), reactivate=${reactivateAtMillis != null}")
@@ -489,8 +586,19 @@ class GuardianViewModel(application: Application) : AndroidViewModel(application
                     modes = afterImport.modes.map { mode ->
                         val cleaned = mode.nfcTagIds.filter { it in validTagIds || it == "ANY" }
                         val cleanedLimits = mode.tagUnlockLimits.filterKeys { it in validTagIds || it == "ANY" }
-                        if (cleaned != mode.nfcTagIds || cleanedLimits != mode.tagUnlockLimits) {
-                            mode.copy(nfcTagIds = cleaned, tagUnlockLimits = cleanedLimits)
+                        val cleanedDailyLimits = mode.tagDailyUnlockLimits.filterKeys { it in validTagIds || it == "ANY" }
+                        val cleanedActionModes = mode.tagActionModes.filterKeys { it in validTagIds || it == "ANY" }
+                        if (cleaned != mode.nfcTagIds ||
+                            cleanedLimits != mode.tagUnlockLimits ||
+                            cleanedDailyLimits != mode.tagDailyUnlockLimits ||
+                            cleanedActionModes != mode.tagActionModes
+                        ) {
+                            mode.copy(
+                                nfcTagIds = cleaned,
+                                tagUnlockLimits = cleanedLimits,
+                                tagDailyUnlockLimits = cleanedDailyLimits,
+                                tagActionModes = cleanedActionModes
+                            )
                         } else mode
                     }
                 )

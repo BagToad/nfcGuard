@@ -33,6 +33,13 @@ data class TimeSlot(
 }
 
 @Serializable
+enum class TagActionMode {
+    UNLOCK_ONLY,
+    LOCK_AND_UNLOCK,
+    LOCK_ONLY
+}
+
+@Serializable
 data class Mode(
     val id: String,
     val name: String,
@@ -42,7 +49,11 @@ data class Mode(
     val nfcTagId: String? = null,
     val nfcTagIds: List<String> = emptyList(),
     /** tagId -> max unlock duration in minutes (null = permanent). Key "ANY" matches any tag. */
-    val tagUnlockLimits: Map<String, Long?> = emptyMap()
+    val tagUnlockLimits: Map<String, Long?> = emptyMap(),
+    /** tagId -> max unlocks per calendar day (null = unlimited). Key "ANY" matches any tag. */
+    val tagDailyUnlockLimits: Map<String, Int?> = emptyMap(),
+    /** tagId -> whether this tag can unlock, lock, or both. Defaults to UNLOCK_ONLY. */
+    val tagActionModes: Map<String, TagActionMode> = emptyMap()
 ) {
     /** Resolved tag list: migrates the legacy single-tag field automatically. */
     val effectiveNfcTagIds: List<String>
@@ -55,6 +66,33 @@ data class Mode(
         if (tagUnlockLimits.containsKey(tagId)) return tagUnlockLimits[tagId]
         if (tagUnlockLimits.containsKey("ANY")) return tagUnlockLimits["ANY"]
         return null
+    }
+
+    /** Returns the daily unlock limit for a specific tag, prioritizing exact match over "ANY". */
+    fun getDailyLimitForTag(tagId: String): Int? {
+        if (tagDailyUnlockLimits.containsKey(tagId)) return tagDailyUnlockLimits[tagId]
+        if (tagDailyUnlockLimits.containsKey("ANY")) return tagDailyUnlockLimits["ANY"]
+        return null
+    }
+
+    /** Key under which daily unlock usage is tracked for this tag ("tagId" or "ANY"). */
+    fun resolveDailyLimitKey(tagId: String): String =
+        if (tagDailyUnlockLimits.containsKey(tagId)) tagId
+        else if (tagDailyUnlockLimits.containsKey("ANY")) "ANY"
+        else tagId
+
+    /** Returns the action role for a specific tag, defaulting to UNLOCK_ONLY. */
+    fun getActionModeForTag(tagId: String): TagActionMode {
+        if (tagActionModes.containsKey(tagId)) return tagActionModes[tagId]!!
+        if (tagActionModes.containsKey("ANY")) return tagActionModes["ANY"]!!
+        return TagActionMode.UNLOCK_ONLY
+    }
+
+    fun canTagUnlock(tagId: String): Boolean = getActionModeForTag(tagId) != TagActionMode.LOCK_ONLY
+
+    fun canTagLock(tagId: String): Boolean {
+        val action = getActionModeForTag(tagId)
+        return action == TagActionMode.LOCK_ONLY || action == TagActionMode.LOCK_AND_UNLOCK
     }
 }
 
@@ -89,6 +127,13 @@ enum class BlockMode {
 }
 
 @Serializable
+data class DailyUnlockUsage(
+    /** Local calendar date key, e.g. "2026-12-13". */
+    val dayKey: String,
+    val count: Int = 0
+)
+
+@Serializable
 data class AppState(
     val modes: List<Mode> = emptyList(),
     val schedules: List<Schedule> = emptyList(),
@@ -111,7 +156,9 @@ data class AppState(
      * [ScheduleTransitions.missedScheduleStarts] tell a start that never ran
      * from one the user has since unlocked.
      */
-    val scheduleLastStartedAt: Map<String, Long> = emptyMap()
+    val scheduleLastStartedAt: Map<String, Long> = emptyMap(),
+    /** "modeId:tagKey" -> unlock count for a given local calendar day. */
+    val tagDailyUnlockUsage: Map<String, DailyUnlockUsage> = emptyMap()
 )
 
 /** Pending NFC unlock awaiting user duration choice. Not persisted; UI-only. */
@@ -123,7 +170,13 @@ data class PendingUnlock(
     /** Most restrictive limit among all modes being unlocked. */
     val maxLimitMinutes: Long? = null,
     /** Per-mode limit: modeId -> limit (null = permanent). */
-    val modeLimits: Map<String, Long?> = emptyMap()
+    val modeLimits: Map<String, Long?> = emptyMap(),
+    /** Per-mode daily limit: modeId -> max unlocks/day (null = unlimited). */
+    val modeDailyLimits: Map<String, Int?> = emptyMap(),
+    /** Per-mode remaining unlocks today (before this unlock): modeId -> remaining (null = unlimited). */
+    val modeDailyRemaining: Map<String, Int?> = emptyMap(),
+    /** Active modes matching this tag that were skipped because their daily unlock limit was reached. */
+    val exhaustedModeIds: Set<String> = emptySet()
 )
 
 /** Result of attempting to activate a mode from the UI. */

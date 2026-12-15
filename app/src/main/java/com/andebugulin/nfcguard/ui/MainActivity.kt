@@ -33,11 +33,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Nfc
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -133,29 +136,6 @@ class MainActivity : ComponentActivity() {
                 val tagId = it.id.joinToString("") { byte -> "%02x".format(byte) }
                 android.util.Log.d("NFC_SCAN", "Scanned tag: $tagId")
                 AppLogger.log("NFC", "Tag scanned: $tagId")
-
-                // Check if this is a valid tag for current active modes
-                try {
-                    val appState = AppStateRepository.getInstance(this).current
-                    val activeModes = appState.modes.filter { appState.activeModes.contains(it.id) }
-                    val hasNfcLockedMode = activeModes.any { it.nfcTagIds.isNotEmpty() }
-
-                    if (hasNfcLockedMode && !nfcRegistrationMode.value) {
-                        val validTag = activeModes.any { it.nfcTagIds.contains(tagId) || it.nfcTagIds.isEmpty() || it.nfcTagIds.contains("ANY") }
-                        if (!validTag && appState.activeModes.isNotEmpty()) {
-                            // Wrong tag scanned!
-                            AppLogger.log("NFC", "WRONG TAG for active modes (tag=$tagId, activeModes=${appState.activeModes})")
-                            wrongTagScanned.value = true
-                            this@MainActivity.lifecycleScope.launch {
-                                kotlinx.coroutines.delay(2000)
-                                wrongTagScanned.value = false
-                            }
-                        }
-                    }
-                } catch (e: Exception) {
-                    android.util.Log.e("NFC_SCAN", "Error validating tag: ${e.message}")
-                }
-
                 scannedNfcTagId.value = tagId
             }
         }
@@ -194,12 +174,13 @@ fun MainNavigation(
     var currentScreen by rememberSaveable { mutableStateOf(Screen.HOME) }
     val appState by viewModel.appState.collectAsState()
     val pendingUnlock by viewModel.pendingUnlock.collectAsState()
+    val nfcFeedback by viewModel.nfcFeedback.collectAsState()
 
-    // Handle NFC tag scans when modes are active (for unlocking)
-    LaunchedEffect(scannedNfcTagId.value, appState.activeModes) {
+    // Handle NFC tag scans when not in tag registration mode (supports both unlock and tap-to-lock)
+    LaunchedEffect(scannedNfcTagId.value, nfcRegistrationMode.value) {
         val tagId = scannedNfcTagId.value
-        if (tagId != null && appState.activeModes.isNotEmpty() && !nfcRegistrationMode.value) {
-            android.util.Log.d("MAIN_NAV", "NFC tag scanned with active modes - showing unlock dialog")
+        if (tagId != null && !nfcRegistrationMode.value) {
+            android.util.Log.d("MAIN_NAV", "NFC tag scanned - routing to handleNfcTag")
             viewModel.handleNfcTag(tagId)
             scannedNfcTagId.value = null
         }
@@ -209,8 +190,13 @@ fun MainNavigation(
     pendingUnlock?.let { pending ->
         val unlockModes = pending.modeIds.mapNotNull { id ->
             val mode = appState.modes.find { it.id == id }
-            if (mode != null) UnlockModeInfo(id, mode.name, pending.modeLimits[id])
-            else null
+            if (mode != null) UnlockModeInfo(
+                id = id,
+                name = mode.name,
+                limitMinutes = pending.modeLimits[id],
+                dailyLimit = pending.modeDailyLimits[id],
+                dailyRemaining = pending.modeDailyRemaining[id]
+            ) else null
         }
         UnlockDurationDialog(
             modes = unlockModes,
@@ -266,9 +252,10 @@ fun MainNavigation(
                 )
             }
 
-            // Show wrong tag feedback
-            if (wrongTagScanned.value) {
-                WrongTagFeedback()
+            // Show NFC scan feedback (wrong tag, daily limit reached, tap-to-lock, or conflict)
+            val activeFeedback = nfcFeedback ?: if (wrongTagScanned.value) GuardianViewModel.NfcScanFeedback.WrongTag else null
+            activeFeedback?.let { feedback ->
+                NfcScanFeedbackOverlay(feedback)
             }
         }
     }
@@ -284,7 +271,40 @@ private fun onlyPermissionsLeft(context: Context): Boolean =
     ).getBoolean(com.andebugulin.nfcguard.ui.onboarding.KEY_SEEN_ONBOARDING, false)
 
 @Composable
-fun WrongTagFeedback() {
+fun NfcScanFeedbackOverlay(feedback: GuardianViewModel.NfcScanFeedback) {
+    val containerColor = when (feedback) {
+        is GuardianViewModel.NfcScanFeedback.Locked -> GuardianTheme.BackgroundSurface
+        is GuardianViewModel.NfcScanFeedback.WrongTag,
+        is GuardianViewModel.NfcScanFeedback.DailyLimitReached,
+        is GuardianViewModel.NfcScanFeedback.Conflict -> GuardianTheme.ErrorDark
+    }
+    val icon = when (feedback) {
+        is GuardianViewModel.NfcScanFeedback.Locked -> Icons.Default.Lock
+        is GuardianViewModel.NfcScanFeedback.DailyLimitReached -> Icons.Default.Block
+        is GuardianViewModel.NfcScanFeedback.Conflict -> Icons.Default.Warning
+        is GuardianViewModel.NfcScanFeedback.WrongTag -> Icons.Default.Error
+    }
+    val title = when (feedback) {
+        is GuardianViewModel.NfcScanFeedback.Locked -> stringResource(R.string.common_mode_locked)
+        is GuardianViewModel.NfcScanFeedback.DailyLimitReached -> stringResource(R.string.common_daily_limit_reached)
+        is GuardianViewModel.NfcScanFeedback.Conflict -> stringResource(R.string.common_lock_conflict)
+        is GuardianViewModel.NfcScanFeedback.WrongTag -> stringResource(R.string.common_wrong_tag)
+    }
+    val detail = when (feedback) {
+        is GuardianViewModel.NfcScanFeedback.Locked ->
+            stringResource(R.string.common_tap_locked_modes, feedback.modeNames.joinToString(", ").uppercase())
+        is GuardianViewModel.NfcScanFeedback.DailyLimitReached ->
+            stringResource(R.string.common_daily_limit_resets_midnight)
+        is GuardianViewModel.NfcScanFeedback.Conflict ->
+            stringResource(R.string.common_lock_conflict_detail, feedback.modeNames.joinToString(", ").uppercase())
+        is GuardianViewModel.NfcScanFeedback.WrongTag ->
+            stringResource(R.string.common_this_mode_requires_a_specific)
+    }
+    val detailColor = when (feedback) {
+        is GuardianViewModel.NfcScanFeedback.Locked -> GuardianTheme.TextSecondary
+        else -> Color(0xFFFFCCCC)
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -293,8 +313,14 @@ fun WrongTagFeedback() {
     ) {
         Surface(
             shape = RoundedCornerShape(0.dp),
-            color = GuardianTheme.ErrorDark,
-            modifier = Modifier.padding(48.dp)
+            color = containerColor,
+            modifier = Modifier
+                .padding(48.dp)
+                .border(
+                    width = GuardianTheme.DialogBorderWidth,
+                    color = if (feedback is GuardianViewModel.NfcScanFeedback.Locked) Color.White else Color.Transparent,
+                    shape = RoundedCornerShape(0.dp)
+                )
         ) {
             Column(
                 modifier = Modifier.padding(32.dp),
@@ -302,22 +328,23 @@ fun WrongTagFeedback() {
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Icon(
-                    Icons.Default.Error,
+                    icon,
                     contentDescription = null,
                     tint = GuardianTheme.TextPrimary,
                     modifier = Modifier.size(64.dp)
                 )
                 Text(
-                    stringResource(R.string.common_wrong_tag),
-                    fontSize = 24.sp,
+                    title,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
                     color = GuardianTheme.TextPrimary,
+                    textAlign = TextAlign.Center,
                     letterSpacing = 2.sp
                 )
                 Text(
-                    stringResource(R.string.common_this_mode_requires_a_specific),
+                    detail,
                     fontSize = 14.sp,
-                    color = Color(0xFFFFCCCC),
+                    color = detailColor,
                     textAlign = TextAlign.Center,
                     letterSpacing = 1.sp
                 )

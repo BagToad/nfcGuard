@@ -6,6 +6,12 @@
     <string name="common_more_information">More information</string>
     <string name="common_this_mode_requires_a_specific">This mode requires\na specific NFC tag</string>
     <string name="common_wrong_tag">WRONG TAG</string>
+    <string name="common_daily_limit_reached">DAILY LIMIT REACHED</string>
+    <string name="common_daily_limit_resets_midnight">No unlocks left for this tag today.\nResets at midnight.</string>
+    <string name="common_mode_locked">LOCKED</string>
+    <string name="common_tap_locked_modes">Activated %s</string>
+    <string name="common_lock_conflict">BLOCK MODE CONFLICT</string>
+    <string name="common_lock_conflict_detail">Turn off the active mode before locking %s</string>
     <string name="home_accessibility_off_overlay_mode_active">Accessibility OFF - overlay mode active. Enable accessibility for force-close</string>
     <string name="home_accessibility_on_force_close_avoids">Accessibility ON - force-close avoids overlay conflicts on Samsung/Pixel</string>
     <string name="home_active">ACTIVE</string>
@@ -369,6 +375,16 @@
     <string name="modes_activate_named">ACTIVATE %s</string>
     <string name="modes_equals_duration">= %s</string>
     <string name="modes_limit_max">%s MAX</string>
+    <string name="modes_daily_unlock_limit">MAX UNLOCKS / DAY</string>
+    <string name="modes_daily_limit_unlimited">UNLIMITED</string>
+    <string name="modes_daily_limit_chip">%1$s · %2$d/DAY</string>
+    <string name="modes_daily_remaining">%1$d/%2$d LEFT TODAY</string>
+    <string name="modes_tag_action_role">TAG ROLE</string>
+    <string name="modes_tag_role_unlock_only">UNLOCK ONLY</string>
+    <string name="modes_tag_role_lock_and_unlock">LOCK &amp; UNLOCK</string>
+    <string name="modes_tag_role_lock_only">LOCK ONLY</string>
+    <string name="modes_tag_role_toggle_chip">LOCK/UNLOCK · %s</string>
+    <string name="modes_tag_role_lock_only_note">Tapping this tag will only activate (lock) the mode — it will never unlock it.</string>
     <string name="modes_permanent_disabled_multi">PERMANENT DISABLED - SELECTED MODES HAVE A %s LIMIT</string>
     <string name="modes_permanent_disabled_single">PERMANENT UNLOCK DISABLED\nTHIS TAG HAS A %s LIMIT SET ON THIS MODE</string>
     <string name="modes_unlocks_limited_max">Unlocks for a limited time (max %s)</string>
